@@ -1,3 +1,4 @@
+import { globalRef } from "../shared/site";
 import { useMemo, useState } from "preact/hooks";
 import type { Issue, Severity } from "../detectors/types";
 import { describeSdkLoad, V5_DEFAULTS } from "../detectors/paypal/sdk-url";
@@ -115,7 +116,7 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
         <dd>
           <a onClick={() => go("sdk")}>{model.loads.length} script{model.loads.length === 1 ? "" : "s"}</a>
           {model.loads.some((l) => l.parsed.namespace !== "paypal") && (
-            <span class="muted"> · global: {Array.from(new Set(model.loads.map((l) => "window." + l.parsed.namespace))).join(", ")}</span>
+            <span class="muted"> · global: {Array.from(new Set(model.loads.map((l) => globalRef(l.parsed.namespace)))).join(", ")}</span>
           )}
         </dd>
         <dt>Components loaded</dt>
@@ -208,7 +209,7 @@ export function SdkLoadTab({ model, raw }: ViewProps) {
                 {load.loadMs !== undefined && ` · loaded in ${ms(load.loadMs)}`}
               </span>
               <span class="muted">Global</span>
-              <span class="mono">window.{load.parsed.namespace}</span>
+              <span class="mono">{globalRef(load.parsed.namespace)}</span>
               {!load.isTop && (
                 <>
                   <span class="muted">Frame</span>

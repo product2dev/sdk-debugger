@@ -238,12 +238,12 @@ test("v5 custom data-namespace", async () => {
   const { page, data, panel } = await inspect("v5-namespace", (d) => byApi(d, "Buttons")[0]?.invocations.length >= 2);
 
   const [load] = data.model.loads;
-  expect(load.parsed.namespace).toBe("acmePay");
-  expect(load.attrs).toMatchObject({ "data-namespace": "acmePay", "data-partner-attribution-id": "ACME_Cart_PPCP" });
-  expect(data.model.globals[0].namespace).toBe("acmePay");
+  expect(load.parsed.namespace).toBe("acme-pay");
+  expect(load.attrs).toMatchObject({ "data-namespace": "acme-pay", "data-partner-attribution-id": "ACME_Cart_PPCP" });
+  expect(data.model.globals[0].namespace).toBe("acme-pay");
 
   const [buttons] = byApi(data, "Buttons");
-  expect(buttons.namespace).toBe("acmePay");
+  expect(buttons.namespace).toBe("acme-pay");
   expect((buttons.config as any).fundingSource).toBe("paylater");
   expect(buttons.callbacks.map((c) => c.name)).toEqual(["createOrder", "onApprove", "onShippingChange", "onError"]);
 
@@ -262,7 +262,7 @@ test("v5 custom data-namespace", async () => {
 
   await panel.getByTestId("tabbtn-sdk").click();
   const table = panel.getByTestId("param-table");
-  await expect(table.locator('tr[data-param="data-namespace"]')).toContainText("acmePay");
+  await expect(table.locator('tr[data-param="data-namespace"]')).toContainText("acme-pay");
   await expect(table.locator('tr[data-param="disable-funding"]')).toContainText("Hides: venmo, card.");
   await expect(table.locator('tr[data-param="client-id"]')).toContainText("shared sandbox");
 });

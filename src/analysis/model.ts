@@ -8,7 +8,7 @@ import type {
   TargetInfo,
 } from "../shared/events";
 import { isMarker, isPlainSerialized } from "../shared/serialize";
-import { siteKey } from "../shared/site";
+import { globalRef, siteKey } from "../shared/site";
 import { parseSdkUrl, type ParsedSdkUrl } from "../detectors/paypal/sdk-url";
 
 /**
@@ -442,7 +442,7 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
         });
         push(e, {
           kind: "sdk-global",
-          title: `window.${e.namespace} ready (${e.generation}${e.version ? " " + e.version : ""})`,
+          title: `${globalRef(e.namespace)} ready (${e.generation}${e.version ? " " + e.version : ""})`,
           detail: e.keys.join(", "),
         });
         break;

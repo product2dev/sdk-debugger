@@ -174,10 +174,10 @@ test("the panel follows the tab across navigations", async () => {
   await page.goto(`${h.baseUrl}/v5-namespace/`);
   data = await waitForPanel(panel, (d) => d.model.pageUrl.includes("/v5-namespace/") && d.model.components.length === 1 && d.staticResult !== null && d.staticResult.findings.length > 0);
   expect(data.model.loads).toHaveLength(1);
-  expect(data.model.loads[0].parsed.namespace).toBe("acmePay");
-  expect(data.model.components[0].namespace).toBe("acmePay");
+  expect(data.model.loads[0].parsed.namespace).toBe("acme-pay");
+  expect(data.model.components[0].namespace).toBe("acme-pay");
   expect(data.staticResult!.findings[0].scriptUrl).toContain("/v5-namespace/app.min.js");
-  await expect(panel.getByTestId("summary-text")).toContainText("window.acmePay");
+  await expect(panel.getByTestId("summary-text")).toContainText('window["acme-pay"]');
 
   // A page on the enabled site with no PayPal on it.
   await page.goto(`${h.baseUrl}/`);

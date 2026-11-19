@@ -46,7 +46,7 @@ async function observe(page: Page, record: ReturnType<typeof watch>): Promise<Ob
   const fromPage = await page.evaluate(() => {
     const w = window as any;
     const mock = w.__mockPayPalSDK ?? {};
-    const namespaces = ["paypal", "acmePay"].filter((n) => w[n]);
+    const namespaces = ["paypal", "acme-pay"].filter((n) => w[n]);
     return {
       log: w.__fixtureLog ?? [],
       status: document.getElementById("status")?.textContent ?? "",

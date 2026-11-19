@@ -744,7 +744,9 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
     onScript(ctx, script: ObservedScript) {
       sawSdk = true;
       const namespace = script.attrs["data-namespace"];
-      if (!namespace || !/^[A-Za-z_$][\w$]*$/.test(namespace)) return;
+      // Any string is a valid global name (`data-namespace="cart-top_paypal-namespace"` is real), so
+      // names that are not identifiers must be followed too.
+      if (!namespace || namespace.length > 200) return;
       namespaces.add(namespace);
       // The v6 core warns about a "namespace conflict" if the custom global already exists, so a
       // v6 custom namespace is instrumented when the script has loaded instead of being trapped.

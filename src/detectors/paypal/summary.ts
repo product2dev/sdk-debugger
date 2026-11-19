@@ -1,3 +1,4 @@
+import { globalRef } from "../../shared/site";
 import type { ComponentModel, Model } from "../../analysis/model";
 import { allNetwork, renders, sdkLoader } from "../../analysis/model";
 import { getPath } from "../../shared/serialize";
@@ -109,7 +110,7 @@ export function summarizePayPal(model: Model): string {
       `It is configured with ${joinList(bits)}${clientId && SANDBOX_CLIENT_IDS.has(clientId.toLowerCase()) ? `, using PayPal's shared "${clientId}" sandbox client` : ""}.`,
     );
     const ns = v5[0].parsed.namespace;
-    if (ns !== "paypal") parts.push(`The SDK is exposed as window.${ns} instead of window.paypal.`);
+    if (ns !== "paypal") parts.push(`The SDK is exposed as ${globalRef(ns)} instead of window.paypal.`);
   }
 
   const top = model.components.filter((c) => c.api !== "createInstance");

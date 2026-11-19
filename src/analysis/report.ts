@@ -1,3 +1,4 @@
+import { globalRef } from "../shared/site";
 import type { Issue } from "../detectors/types";
 import { describeSdkLoad } from "../detectors/paypal/sdk-url";
 import { getDetector } from "../detectors/registry";
@@ -110,7 +111,7 @@ export function buildMarkdownReport(input: ReportInput): string {
       const loader = sdkLoader(model, load);
       add(`- **Loaded by:** ${loader.confidence === "likely" ? "probably " : ""}${loader.name} (${loader.reason})`);
     }
-    add(`- **Global:** window.${load.parsed.namespace}`);
+    add(`- **Global:** ${globalRef(load.parsed.namespace)}`);
     if (load.loaded !== undefined) add(`- **Loaded:** ${load.loaded ? `yes, in ${load.loadMs} ms` : "FAILED"}`);
     const rows = describeSdkLoad(load.src, load.attrs);
     if (rows.length) {

@@ -363,6 +363,24 @@ describe("custom namespaces and script detection", () => {
     expect(ofType("component-create")[0]).toMatchObject({ api: "Buttons", namespace: "acmePay", generation: "v5" });
   });
 
+  it("instruments a namespace that is not a valid identifier (hyphens)", async () => {
+    events.length = 0;
+    const name = "payments-buttons-cart-checkout-top_paypal-namespace";
+    const script = document.createElement("script");
+    script.src = "https://www.paypal.com/sdk/js?client-id=test&components=buttons";
+    script.setAttribute("data-namespace", name);
+    document.head.appendChild(script);
+    await settle();
+
+    const { sdk, Buttons } = makeSdk();
+    w[name] = sdk;
+    expect(w[name]).toBe(sdk);
+    expect(w[name].Buttons).not.toBe(Buttons);
+    w[name].Buttons({ createOrder: () => "ORDER-1" });
+    await settle();
+    expect(ofType("component-create")[0]).toMatchObject({ api: "Buttons", namespace: name, generation: "v5" });
+  });
+
   it("does not pre-create a v6 custom namespace (the v6 core would warn about a conflict)", async () => {
     const script = document.createElement("script");
     script.src = "https://www.sandbox.paypal.com/web-sdk/v6/core";

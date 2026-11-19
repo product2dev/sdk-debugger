@@ -1,3 +1,4 @@
+import { globalRef } from "../../../shared/site";
 import type { Rule, RuleMatch } from "../../types";
 import type { SdkLoad } from "../../../analysis/model";
 import { DOCS } from "./helpers";
@@ -40,7 +41,7 @@ export const duplicateSdkLoad: Rule = {
       matches.push({
         message: conflicts.length
           ? `PayPal SDK is loaded ${group.length} times with conflicting ${clientIdConflict ? "client IDs" : "parameters"}`
-          : `PayPal SDK is loaded ${group.length} times into window.${namespace}`,
+          : `PayPal SDK is loaded ${group.length} times into ${globalRef(namespace)}`,
         severity: conflicts.length ? "error" : "warning",
         evidence: [
           ...group.map((load, i) => ({ label: `Load ${i + 1} (${describe(load)})`, detail: load.src, loadId: load.id })),

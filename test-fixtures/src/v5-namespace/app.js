@@ -1,4 +1,4 @@
-// Acme Store — SDK loaded under a custom global (data-namespace="acmePay"),
+// Acme Store — SDK loaded under a custom global (data-namespace="acme-pay"),
 // rendering a standalone Pay Later button.
 
 function setStatus(message) {
@@ -23,7 +23,7 @@ function xhrPost(url, body) {
   });
 }
 
-var sdk = window.acmePay;
+var sdk = window["acme-pay"];
 
 setStatus("funding sources: " + sdk.getFundingSources().join(","));
 
