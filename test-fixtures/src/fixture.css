@@ -1,0 +1,8 @@
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #1f2328; }
+h1 { font-size: 20px; }
+.about { color: #5f6b7a; font-size: 13px; }
+.cart { margin: 16px 0; padding: 12px; border: 1px solid #d5dae0; border-radius: 6px; }
+#status { background: #f3f4f6; padding: 10px; border-radius: 6px; min-height: 2em; white-space: pre-wrap; font-size: 12px; }
+.mock-paypal-button { padding: 10px 18px; margin: 4px 4px 4px 0; border-radius: 4px; border: 0; background: #ffc439; font-weight: 600; cursor: pointer; }
+.mock-card-field { border: 1px solid #c4c9d0; border-radius: 4px; padding: 8px; margin: 6px 0; color: #5f6b7a; }
+form { margin-top: 16px; }

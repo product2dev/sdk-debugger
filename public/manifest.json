@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "PayPal Integration Inspector",
+  "version": "0.1.0",
+  "description": "Shows how a merchant page integrates the PayPal Web SDK: script parameters, components, callbacks, call sites and integration issues. Read-only; nothing leaves your browser.",
+  "minimum_chrome_version": "111",
+  "permissions": ["scripting", "storage", "activeTab"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "devtools_page": "devtools.html",
+  "action": {
+    "default_title": "PayPal Integration Inspector",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}

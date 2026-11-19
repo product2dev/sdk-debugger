@@ -1,0 +1,291 @@
+import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { launch, openInspected, openPanel, tabIdOf, waitForPanel, type Harness } from "./helpers";
+import { scenarios } from "./scenarios";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+let h: Harness;
+const requestedHosts = new Set<string>();
+test.beforeAll(async () => {
+  h = await launch({ extension: true });
+  h.context.on("request", (r) => {
+    try {
+      const url = new URL(r.url());
+      if (url.protocol === "http:" || url.protocol === "https:") requestedHosts.add(url.hostname);
+    } catch {
+      /* ignore */
+    }
+  });
+});
+test.afterAll(async () => {
+  await h.close();
+});
+
+const badge = (tabId: number) => h.worker!.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+const registered = () => h.worker!.evaluate(async () => (await chrome.scripting.getRegisteredContentScripts()).map((s) => ({ id: s.id, world: s.world, runAt: s.runAt, allFrames: s.allFrames, matches: s.matches })));
+
+test("instrumentation is off until the site is enabled, and can be switched off again", async () => {
+  // Off by default: nothing is injected.
+  const page = await h.context.newPage();
+  await page.goto(`${h.baseUrl}/v5-server/`);
+  await expect(page.locator("#status")).toContainText("buttons rendered");
+  const untouched = () =>
+    page.evaluate(() => ({
+      installed: (window as any).__ppi_installed__ === true,
+      trapped: typeof Object.getOwnPropertyDescriptor(window, "paypal")?.get === "function",
+      fetchIsNative: /\{\s*\[native code\]\s*\}/.test(Function.prototype.toString.call(window.fetch)) && window.fetch.name === "fetch",
+    }));
+  expect(await untouched()).toMatchObject({ installed: false, trapped: false });
+  expect(await registered()).toEqual([]);
+  const tabId = await tabIdOf(h, page);
+  expect(await badge(tabId)).toBe("");
+
+  // Enable through the popup.
+  const popup = await h.context.newPage();
+  await popup.goto(`chrome-extension://${h.extensionId}/popup.html?tabId=${tabId}`);
+  await expect(popup.locator("#site")).toHaveText("http://localhost");
+  await expect(popup.locator("#enabled")).not.toBeChecked();
+  await expect(popup.locator("#note")).toContainText("Off.");
+  await expect(popup.locator("#hint")).toContainText("PayPal");
+  const reloaded = page.waitForEvent("load");
+  await popup.locator(".toggle").click();
+  await reloaded;
+  await expect(page.locator("#status")).toContainText("buttons rendered");
+  expect(await untouched()).toMatchObject({ installed: true, trapped: true });
+
+  // Registered as the brief requires: MAIN world, document_start, all frames, only this site.
+  const scripts = await registered();
+  expect(scripts).toHaveLength(2);
+  expect(scripts.find((s) => s.id === "ppi-main")).toMatchObject({ world: "MAIN", runAt: "document_start", allFrames: true, matches: ["http://localhost/*"] });
+  expect(scripts.find((s) => s.id === "ppi-relay")).toMatchObject({ world: "ISOLATED", runAt: "document_start", allFrames: true });
+
+  // Badge and popup status: detected, and the fixture has no errors or warnings.
+  await expect.poll(() => badge(tabId)).toBe("✓");
+  await expect(popup.locator("#enabled")).toBeChecked();
+  await expect(popup.locator("#detected")).toHaveText("PayPal SDK detected");
+  await expect(popup.locator("#counts")).toContainText("1 info");
+
+  // Disable again: the tab reloads untouched.
+  const reloadedAgain = page.waitForEvent("load");
+  await popup.locator(".toggle").click();
+  await reloadedAgain;
+  await expect(page.locator("#status")).toContainText("buttons rendered");
+  expect(await untouched()).toMatchObject({ installed: false, trapped: false });
+  expect(await registered()).toEqual([]);
+  expect(await badge(tabId)).toBe("");
+  await popup.close();
+  await page.close();
+});
+
+test("badge counts problems", async () => {
+  const { page, tabId } = await openInspected(h, "v5-client-order");
+  await scenarios["v5-client-order"](page);
+  // 1 error (currency) + 3 warnings (client-side order, no onError, commit vs user_action)
+  await expect.poll(() => badge(tabId)).toBe("4");
+});
+
+test("panel shows an empty state for a tab that is not being inspected", async () => {
+  const blank = await h.context.newPage();
+  await blank.goto("about:blank");
+  const panel = await openPanel(h, 999_999);
+  await expect(panel.getByTestId("empty-state")).toContainText("Enable on this site");
+});
+
+test("redaction is on by default; show raw reveals captured values", async () => {
+  const { page, tabId } = await openInspected(h, "v6-onetime");
+  await scenarios["v6-onetime"](page);
+  const panel = await openPanel(h, tabId);
+  const hasSession = (d: any) => d.model.components.some((c: any) => c.invocations.some((i: any) => i.name === "onApprove"));
+  let data = await waitForPanel(panel, hasSession);
+  const instance = () => data.model.components.find((c) => c.api === "createInstance")!;
+  const approve = () => data.model.components.flatMap((c) => c.invocations).find((i) => i.name === "onApprove")!;
+  expect((instance().config as any).clientToken).toMatch(/^\[redacted/);
+  expect((approve().args[0] as any).payerId).toBe("[redacted]");
+
+  const reports = () =>
+    panel.evaluate(async () => {
+      const p = (window as any).__ppi;
+      return { markdown: (await p.markdown()) as string, json: JSON.stringify(await p.json()) };
+    });
+  const redacted = await reports();
+  expect(redacted.markdown).toContain("Redaction:** on");
+  for (const text of [redacted.markdown, redacted.json]) {
+    expect(text).not.toContain("PLACEHOLDER-CLIENT-TOKEN");
+    expect(text).not.toContain("MOCKPAYER123");
+  }
+
+  await expect(panel.getByTestId("raw-toggle")).not.toBeChecked();
+  await panel.getByTestId("raw-toggle").check();
+  data = await waitForPanel(panel, (d) => hasSession(d) && !String((d.model.components.find((c) => c.api === "createInstance")!.config as any).clientToken).startsWith("[redacted"));
+  expect((instance().config as any).clientToken).toContain("PLACEHOLDER-CLIENT-TOKEN");
+  expect((approve().args[0] as any).payerId).toBe("MOCKPAYER123");
+  await expect(panel.locator(".banner")).toContainText("Raw values are shown");
+  const raw = await reports();
+  expect(raw.markdown).toContain("Redaction:** OFF");
+  expect(raw.markdown).toContain("PLACEHOLDER-CLIENT-TOKEN");
+  expect(raw.json).toContain("MOCKPAYER123");
+  expect(JSON.parse(raw.json).redacted).toBe(false);
+});
+
+test("request and response bodies are captured only when switched on", async () => {
+  const { page, tabId } = await openInspected(h, "v5-server");
+  const panel = await openPanel(h, tabId);
+  await expect(panel.getByTestId("bodies-toggle")).not.toBeChecked();
+  await panel.getByTestId("bodies-toggle").check();
+  await page.bringToFront();
+  await page.reload();
+  await scenarios["v5-server"](page);
+  const data = await waitForPanel(panel, (d) => (d.model.components[0]?.invocations.length ?? 0) >= 2);
+  const [create, approve] = data.model.components[0].invocations;
+  expect(JSON.parse(create.network[0].requestBody!)).toEqual({ cart: { items: [{ sku: "ACME-TSHIRT-M", quantity: 1 }], currency: "USD" } });
+  expect(JSON.parse(create.network[0].responseBody!)).toMatchObject({ status: "CREATED" });
+  // Personal data in a captured body is still redacted by default.
+  expect(approve.network[0].responseBody).toContain('"status":"COMPLETED"');
+  expect(approve.network[0].responseBody).not.toContain("buyer@example.com");
+
+  await panel.getByTestId("tabbtn-components").click();
+  await panel.getByTestId("invocation").first().locator("summary").click();
+  await expect(panel.getByTestId("network-table").first()).toContainText("ACME-TSHIRT-M");
+
+  await panel.getByTestId("bodies-toggle").uncheck();
+  await page.reload();
+  await scenarios["v5-server"](page);
+  const after = await waitForPanel(panel, (d) => (d.model.components[0]?.invocations.length ?? 0) >= 2 && d.model.components[0].invocations[0].network[0].requestBody === undefined);
+  expect(after.model.components[0].invocations[0].network[0].responseBody).toBeUndefined();
+});
+
+test("the panel follows the tab across navigations", async () => {
+  const { page, tabId } = await openInspected(h, "v5-server");
+  const panel = await openPanel(h, tabId);
+  let data = await waitForPanel(panel, (d) => d.model.components.length === 1);
+  expect(data.model.pageUrl).toContain("/v5-server/");
+  expect(data.model.loads[0].parsed.params["enable-funding"]).toBe("venmo");
+
+  await page.goto(`${h.baseUrl}/v5-namespace/`);
+  data = await waitForPanel(panel, (d) => d.model.pageUrl.includes("/v5-namespace/") && d.model.components.length === 1 && d.staticResult !== null && d.staticResult.findings.length > 0);
+  expect(data.model.loads).toHaveLength(1);
+  expect(data.model.loads[0].parsed.namespace).toBe("acmePay");
+  expect(data.model.components[0].namespace).toBe("acmePay");
+  expect(data.staticResult!.findings[0].scriptUrl).toContain("/v5-namespace/app.min.js");
+  await expect(panel.getByTestId("summary-text")).toContainText("window.acmePay");
+
+  // A page on the enabled site with no PayPal on it.
+  await page.goto(`${h.baseUrl}/`);
+  await expect(panel.getByTestId("empty-state")).toBeVisible();
+});
+
+test("SDK use inside a same-site iframe is captured", async () => {
+  const { page, tabId } = await openInspected(h, "iframe-host");
+  const frame = page.frameLocator("#checkout-frame");
+  await expect(frame.locator("#status")).toContainText("buttons rendered");
+  await frame.locator(".mock-paypal-button").click();
+  await expect(frame.locator("#status")).toContainText("order captured: COMPLETED");
+  const panel = await openPanel(h, tabId);
+  const data = await waitForPanel(panel, (d) => (d.model.components[0]?.invocations.length ?? 0) >= 2);
+  expect(data.model.pageUrl).toContain("/iframe-host/");
+  expect(data.model.components[0].frameId).not.toBe(0);
+  expect(data.model.components[0].frameUrl).toContain("/v5-server/");
+  expect(data.model.loads[0].isTop).toBe(false);
+  await panel.getByTestId("tabbtn-sdk").click();
+  await expect(panel.getByTestId("sdk-load")).toContainText("/v5-server/");
+});
+
+test("all six tabs render, with timeline, issues and exports", async () => {
+  const { page, tabId } = await openInspected(h, "v5-client-order");
+  await scenarios["v5-client-order"](page);
+  const panel = await openPanel(h, tabId);
+  await waitForPanel(panel, (d) => d.staticResult !== null && (d.model.components[0]?.invocations.length ?? 0) >= 2);
+
+  for (const tab of ["summary", "sdk", "components", "timeline", "code", "issues"]) {
+    await panel.getByTestId(`tabbtn-${tab}`).click();
+    await expect(panel.getByTestId(`tab-${tab}`)).toBeVisible();
+  }
+
+  // Summary
+  await panel.getByTestId("tabbtn-summary").click();
+  await expect(panel.getByTestId("count-error")).toContainText("1");
+  await expect(panel.getByTestId("count-warning")).toContainText("3");
+  await expect(panel.getByTestId("client-id")).toHaveText("test");
+
+  // Timeline: chronological, with the checkout flow in order
+  await panel.getByTestId("tabbtn-timeline").click();
+  const rows = await panel.locator("table.timeline tbody tr").evaluateAll((trs) => trs.map((tr) => ({ ms: Number(tr.children[0].textContent), text: tr.children[2].textContent ?? "" })));
+  expect(rows.map((r) => r.ms)).toEqual([...rows.map((r) => r.ms)].sort((a, b) => a - b));
+  const order = ["SDK script found in HTML (v5)", "SDK script loaded", "paypal.Buttons() → Buttons #1", "Buttons #1.render()", "createOrder called", "actions.order.create()", "createOrder resolved", "onApprove called", "actions.order.capture()", "onApprove resolved"];
+  let cursor = 0;
+  for (const row of rows) if (cursor < order.length && row.text.includes(order[cursor])) cursor++;
+  expect(cursor).toBe(order.length);
+  // Filtering
+  await panel.locator(".filter", { hasText: "Callback" }).locator("input").uncheck();
+  await expect(panel.locator('table.timeline tr[data-kind="callback"]')).toHaveCount(0);
+  await expect(panel.locator('table.timeline tr[data-kind="create"]')).toHaveCount(1);
+
+  // Issues: evidence, docs links, and a jump to the component
+  await panel.getByTestId("tabbtn-issues").click();
+  const issue = panel.locator('[data-testid="issue"][data-rule="client-side-order"]');
+  await expect(issue).toContainText("actions.order.create() was called");
+  await expect(issue.locator('a[href^="https://developer.paypal.com/"]')).toHaveCount(1);
+  await issue.locator("a.jump").first().click();
+  await expect(panel.getByTestId("component-card")).toBeVisible();
+  await expect(panel.locator(".card.focused")).toHaveCount(1);
+
+  // Code blocks have copy buttons
+  await panel.getByTestId("callback-source").first().hover();
+  await panel.getByTestId("callback-source").first().getByRole("button", { name: "Copy" }).click();
+  await expect(panel.getByTestId("callback-source").first().getByRole("button")).toHaveText(/Copied|Copy failed/);
+
+  // Exports
+  await panel.getByTestId("export-menu").click();
+  await panel.getByTestId("copy-md").click();
+  await expect(panel.locator(".tools")).toContainText(/Markdown report copied|Copy failed/);
+  const download = panel.waitForEvent("download");
+  await panel.getByRole("button", { name: "Download Markdown" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("paypal-integration-localhost.md");
+  const markdown = await readFile(await file.path(), "utf8");
+  for (const heading of ["# PayPal integration report", "## Summary", "## Issues", "## SDK loads", "## Components", "## Timeline", "## Static code findings"]) {
+    expect(markdown).toContain(heading);
+  }
+  expect(markdown).toContain("### ERROR: Order currency EUR does not match the SDK's currency USD");
+  expect(markdown).toContain("| `client-id` | `test` |");
+  // Callback sources in the report are pretty-printed.
+  expect(markdown).toMatch(/#### createOrder[\s\S]*?```js\nfunction \(e, n\) \{\n {2}return n\.order\.create\(\{/);
+
+  const downloadJson = panel.waitForEvent("download");
+  await panel.getByRole("button", { name: "Download JSON" }).click();
+  const json = JSON.parse(await readFile(await (await downloadJson).path(), "utf8"));
+  expect(json.redacted).toBe(true);
+  expect(json.issues.map((i: any) => i.ruleId)).toContain("client-side-order");
+  expect(json.components[0].callbacks.map((c: any) => c.name)).toEqual(["createOrder", "onApprove"]);
+  expect(json.components[0].invocations[0].actionCalls[0].path).toBe("order.create");
+  expect(json.staticFindings.length).toBeGreaterThan(0);
+  expect(json.timeline.length).toBeGreaterThan(8);
+});
+
+test("privacy: minimal permissions, and nothing is sent anywhere", async () => {
+  // The shipped manifest (not the test build) asks for nothing up front.
+  const manifest = JSON.parse(await readFile(path.join(root, "dist/manifest.json"), "utf8"));
+  expect(manifest.manifest_version).toBe(3);
+  expect(manifest.permissions.sort()).toEqual(["activeTab", "scripting", "storage"]);
+  expect(manifest.host_permissions).toBeUndefined();
+  expect(manifest.optional_host_permissions).toEqual(["http://*/*", "https://*/*"]);
+  expect(manifest.content_scripts).toBeUndefined(); // registered at runtime, per enabled site
+
+  // The service worker and the relay contain no way to make a network request.
+  for (const file of ["background.js", "relay.js"]) {
+    const code = await readFile(path.join(root, "dist", file), "utf8");
+    expect(code).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|EventSource|importScripts/);
+  }
+  // The page script observes fetch/XHR but never builds a request of its own.
+  const inject = await readFile(path.join(root, "dist/inject.js"), "utf8");
+  expect(inject).not.toMatch(/new\s+(win\.)?XMLHttpRequest|WebSocket|sendBeacon|EventSource|https?:\/\/(?!www\.w3\.org)[a-z]/i);
+
+  // Across this whole test file, the browser only ever talked to the fixture server and to the
+  // (mocked) PayPal SDK URLs that the fixture pages themselves load.
+  const allowed = new Set(["localhost", "www.paypal.com", "www.sandbox.paypal.com"]);
+  expect(requestedHosts.has("localhost")).toBe(true);
+  expect([...requestedHosts].filter((host) => !allowed.has(host))).toEqual([]);
+});

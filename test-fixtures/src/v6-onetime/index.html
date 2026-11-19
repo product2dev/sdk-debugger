@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Acme Store — Web SDK v6 one-time payment</title>
+    <link rel="stylesheet" href="../fixture.css" />
+  </head>
+  <body>
+    <h1>Acme Store — Web SDK v6 one-time payment</h1>
+    <p class="about">Test fixture for PayPal Integration Inspector. Sandbox only.</p>
+    <section class="cart">Total: <strong>$32.50</strong></section>
+    <paypal-button id="paypal-button" type="pay" hidden></paypal-button>
+    <paypal-pay-later-button id="paylater-button" hidden></paypal-pay-later-button>
+    <pre id="status" aria-live="polite"></pre>
+    <script src="app.min.js"></script>
+    <!--
+      v6 needs a real client token (or client ID) to work against PayPal. The fixture server returns a
+      placeholder from /api/client-token unless you set PAYPAL_SANDBOX_CLIENT_ID and
+      PAYPAL_SANDBOX_SECRET when starting it (see test-fixtures/README.md).
+    -->
+    <script async src="https://www.sandbox.paypal.com/web-sdk/v6/core" onload="onPayPalWebSdkLoaded()"></script>
+  </body>
+</html>

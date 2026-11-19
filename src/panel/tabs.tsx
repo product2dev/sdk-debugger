@@ -1,0 +1,825 @@
+import { useMemo, useState } from "preact/hooks";
+import type { Issue, Severity } from "../detectors/types";
+import { describeSdkLoad, V5_DEFAULTS } from "../detectors/paypal/sdk-url";
+import { getDetector } from "../detectors/registry";
+import { countIssues } from "../analysis/lint";
+import { renders, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
+import type { StaticFinding } from "../analysis/static";
+import { displayClientId } from "../analysis/report";
+import { getPath, isMarker, isPlainSerialized } from "../shared/serialize";
+import { formatFrame } from "../shared/stack";
+import type { Serialized } from "../shared/events";
+import type { StaticResult } from "./static-runner";
+import { Badge, CodeBlock, Section, ValueTree, ms, shortScript, useFocus } from "./ui";
+
+export type TabId = "summary" | "sdk" | "components" | "timeline" | "code" | "issues";
+export type Focus = { type: "component"; uid: string } | { type: "finding"; id: string } | null;
+
+export interface ViewProps {
+  model: Model;
+  issues: Issue[];
+  staticResult: StaticResult | null;
+  staticBusy: boolean;
+  raw: boolean;
+  focus: Focus;
+  go: (tab: TabId, focus?: Focus) => void;
+  runStatic: () => void;
+}
+
+const SEVERITY_LABEL: Record<Severity, string> = { error: "Error", warning: "Warning", info: "Info" };
+
+// ---------------------------------------------------------------------------------------------
+// Summary
+// ---------------------------------------------------------------------------------------------
+
+function fundingSummary(model: Model): { enabled: string[]; disabled: string[]; eligible?: string[]; standalone: string[] } {
+  const list = (name: string) => {
+    const out = new Set<string>();
+    for (const l of model.loads) for (const v of (l.parsed.params[name] ?? "").split(",")) if (v.trim()) out.add(v.trim());
+    return [...out];
+  };
+  const fundingCall = [...model.apiCalls].reverse().find((c) => c.name === "getFundingSources" && Array.isArray(c.result));
+  const standalone = new Set<string>();
+  for (const c of model.components) {
+    const fs = getPath(c.config, ["fundingSource"]);
+    if (typeof fs === "string") standalone.add(fs);
+  }
+  return {
+    enabled: list("enable-funding"),
+    disabled: list("disable-funding"),
+    eligible: fundingCall ? (fundingCall.result as Serialized[]).filter((x): x is string => typeof x === "string") : undefined,
+    standalone: [...standalone],
+  };
+}
+
+export function SummaryTab({ model, issues, raw, go }: ViewProps) {
+  const counts = countIssues(issues);
+  const detector = getDetector("paypal");
+  const versions = Array.from(new Set(model.globals.map((g) => g.version).filter(Boolean)));
+  const clientIds = Array.from(new Set(model.loads.map((l) => l.parsed.params["client-id"]).filter(Boolean)));
+  const v6Auth = model.components.filter((c) => c.api === "createInstance").map((c) => getPath(c.config, ["clientId"])).filter((v): v is string => typeof v === "string");
+  const componentCounts = new Map<string, number>();
+  for (const c of model.components) componentCounts.set(c.api, (componentCounts.get(c.api) ?? 0) + 1);
+  const sdkComponents = Array.from(new Set(model.loads.flatMap((l) => l.parsed.components)));
+  const funding = fundingSummary(model);
+  const wrapper = model.loads.find((l) => l.parsed.wrapper)?.parsed.wrapper;
+
+  return (
+    <div class="tab-body" data-testid="tab-summary">
+      <p class="lede" data-testid="summary-text">{detector?.summarize(model)}</p>
+
+      <div class="issue-strip">
+        {(["error", "warning", "info"] as Severity[]).map((s) => (
+          <button class={`issue-count ${s}`} type="button" onClick={() => go("issues")} data-testid={`count-${s}`}>
+            <span class="n">{counts[s]}</span>
+            <span>{SEVERITY_LABEL[s]}{counts[s] === 1 ? "" : s === "info" ? "" : "s"}</span>
+          </button>
+        ))}
+      </div>
+
+      <dl class="facts">
+        <dt>SDK</dt>
+        <dd>
+          {model.generations.length ? model.generations.map((g) => (g === "v5" ? "JS SDK v5" : "Web SDK v6")).join(" + ") : "—"}
+          {versions.length > 0 && <span class="muted"> · {versions.join(", ")}</span>}
+          {wrapper && <span class="muted"> · via {wrapper}</span>}
+        </dd>
+        <dt>Environment</dt>
+        <dd>
+          <Badge kind={model.env}>{model.env}</Badge>
+          {model.envReason && <span class="muted"> {model.envReason}</span>}
+        </dd>
+        <dt>Client ID</dt>
+        <dd class="mono" data-testid="client-id">
+          {[...clientIds, ...v6Auth].map((id) => displayClientId(id, !raw)).join(", ") || "—"}
+        </dd>
+        <dt>SDK loads</dt>
+        <dd>
+          <a onClick={() => go("sdk")}>{model.loads.length} script{model.loads.length === 1 ? "" : "s"}</a>
+          {model.loads.some((l) => l.parsed.namespace !== "paypal") && (
+            <span class="muted"> · global: {Array.from(new Set(model.loads.map((l) => "window." + l.parsed.namespace))).join(", ")}</span>
+          )}
+        </dd>
+        <dt>Components loaded</dt>
+        <dd>{sdkComponents.length ? sdkComponents.join(", ") : model.generations.includes("v6") ? "chosen in createInstance()" : "—"}</dd>
+        <dt>Components in use</dt>
+        <dd>
+          {componentCounts.size === 0
+            ? "none created yet"
+            : [...componentCounts].map(([api, n]) => (
+                <a class="chip" onClick={() => go("components")}>
+                  {api}
+                  {n > 1 ? ` ×${n}` : ""}
+                </a>
+              ))}
+        </dd>
+        <dt>Funding</dt>
+        <dd>
+          {funding.enabled.length > 0 && <div>Enabled: {funding.enabled.join(", ")}</div>}
+          {funding.disabled.length > 0 && <div>Disabled: {funding.disabled.join(", ")}</div>}
+          {funding.standalone.length > 0 && <div>Standalone buttons: {funding.standalone.join(", ")}</div>}
+          {funding.eligible && <div>Eligible for this buyer: {funding.eligible.join(", ")}</div>}
+          {funding.enabled.length + funding.disabled.length + funding.standalone.length === 0 && !funding.eligible && (
+            <span class="muted">SDK defaults (nothing enabled or disabled explicitly)</span>
+          )}
+        </dd>
+      </dl>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// SDK load
+// ---------------------------------------------------------------------------------------------
+
+export function SdkLoadTab({ model, raw }: ViewProps) {
+  if (model.loads.length === 0) {
+    return (
+      <div class="tab-body">
+        <p class="empty">No PayPal SDK script has been seen on this page.</p>
+      </div>
+    );
+  }
+  return (
+    <div class="tab-body" data-testid="tab-sdk">
+      {model.loads.map((load, i) => {
+        const rows = describeSdkLoad(load.src, load.attrs);
+        const defaults =
+          load.parsed.generation === "v5" ? Object.entries(V5_DEFAULTS).filter(([name]) => !(name in load.parsed.params)) : [];
+        return (
+          <Section
+            testId="sdk-load"
+            title={
+              <>
+                Load {i + 1} <Badge kind="gen">{load.parsed.generation}</Badge> <Badge kind={load.parsed.env}>{load.parsed.env}</Badge>
+                {load.parsed.wrapper && <Badge kind="neutral">{load.parsed.wrapper}</Badge>}
+                {load.loaded === false && <Badge kind="error">failed</Badge>}
+              </>
+            }
+          >
+            <div class="kv">
+              <span class="muted">URL</span>
+              <span class="mono wrap">{raw ? load.src : load.src.replace(/(client-id=)([^&]+)/, (_m, a: string, b: string) => a + displayClientId(b, true))}</span>
+              <span class="muted">Inserted</span>
+              <span>
+                {load.insertedBy === "dynamic" ? "by script" : load.insertedBy === "parser" ? "in the HTML" : "before the inspector started"}
+                {load.inHead ? ", in <head>" : ", in <body>"}
+                {load.async ? ", async" : ""}
+                {load.defer ? ", defer" : ""}
+                {load.loadMs !== undefined && ` · loaded in ${ms(load.loadMs)}`}
+              </span>
+              <span class="muted">Global</span>
+              <span class="mono">window.{load.parsed.namespace}</span>
+              {!load.isTop && (
+                <>
+                  <span class="muted">Frame</span>
+                  <span class="mono wrap">{load.frameUrl}</span>
+                </>
+              )}
+            </div>
+            <table class="grid" data-testid="param-table">
+              <thead>
+                <tr>
+                  <th>Parameter</th>
+                  <th>Value</th>
+                  <th>What it means</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr data-param={row.name}>
+                    <td class="mono">
+                      {row.name}
+                      {row.kind === "attribute" && <span class="muted"> attr</span>}
+                    </td>
+                    <td class="mono wrap">{row.name === "client-id" ? displayClientId(row.value, !raw) : row.value || <span class="muted">(empty)</span>}</td>
+                    <td>
+                      {row.meaning}
+                      {row.note && <div class="note-warn">{row.note}</div>}
+                    </td>
+                  </tr>
+                ))}
+                {defaults.map(([name, value]) => (
+                  <tr class="default-row">
+                    <td class="mono">{name}</td>
+                    <td class="mono">{value} <span class="muted">(default)</span></td>
+                    <td class="muted">Not set in the URL, so the SDK default applies.</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Section>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------------------------
+
+function NetworkTable({ calls }: { calls: NetworkCall[] }) {
+  if (calls.length === 0) return null;
+  return (
+    <table class="grid compact" data-testid="network-table">
+      <thead>
+        <tr>
+          <th>Request</th>
+          <th>Status</th>
+          <th>Time</th>
+          <th>Attribution</th>
+        </tr>
+      </thead>
+      <tbody>
+        {calls.map((n) => (
+          <>
+            <tr>
+              <td class="mono wrap">
+                {n.method} {n.url}
+              </td>
+              <td class={n.error || (n.status ?? 0) >= 400 ? "bad" : ""}>{n.error ? "failed" : (n.status ?? "pending")}</td>
+              <td>{ms(n.durationMs)}</td>
+              <td class="muted">{n.attribution === "sync" ? "called directly in the callback" : n.attribution === "pending" ? "while the callback was pending" : "just before the call"}</td>
+            </tr>
+            {(n.requestBody || n.responseBody) && (
+              <tr>
+                <td colSpan={4}>
+                  {n.requestBody && <CodeBlock code={"// request body\n" + n.requestBody} lang="text" />}
+                  {n.responseBody && <CodeBlock code={"// response body\n" + n.responseBody} lang="text" />}
+                </td>
+              </tr>
+            )}
+          </>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function InvocationRow({ inv }: { inv: Invocation }) {
+  const failed = inv.outcome === "threw" || inv.outcome === "rejected";
+  return (
+    <details class="invocation" data-testid="invocation">
+      <summary>
+        <Badge kind={failed ? "error" : inv.outcome ? "ok" : "pending"}>{inv.outcome ?? "running"}</Badge>
+        <span class="muted">{ms(inv.durationMs)}</span>
+        {typeof inv.value === "string" && <span class="mono">→ {JSON.stringify(inv.value)}</span>}
+        {inv.error && <span class="bad">{inv.error.name}: {inv.error.message}</span>}
+        {inv.actionCalls.map((a) => (
+          <Badge kind="warning">actions.{a.path}()</Badge>
+        ))}
+        {inv.network.length > 0 && <span class="muted">{inv.network.length} request{inv.network.length === 1 ? "" : "s"}</span>}
+      </summary>
+      <div class="invocation-body">
+        {inv.args.length > 0 && (
+          <>
+            <h5>Arguments</h5>
+            {inv.args.map((a, i) => (
+              <ValueTree value={a} name={i === 0 ? "data" : i === 1 ? "actions" : `arg${i}`} openDepth={i === 0 ? 2 : 0} />
+            ))}
+          </>
+        )}
+        {inv.value !== undefined && !(isMarker(inv.value, "undefined")) && (
+          <>
+            <h5>Returned</h5>
+            <ValueTree value={inv.value} openDepth={2} />
+          </>
+        )}
+        {inv.actionCalls.map((a) => (
+          <>
+            <h5>actions.{a.path}() called with</h5>
+            {a.args.map((arg) => (
+              <ValueTree value={arg} openDepth={3} />
+            ))}
+          </>
+        ))}
+        {inv.network.length > 0 && (
+          <>
+            <h5>Requests</h5>
+            <NetworkTable calls={inv.network} />
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function configWithoutCallbacks(config: Serialized): Serialized {
+  if (!isPlainSerialized(config)) return config;
+  const out: { [k: string]: Serialized } = {};
+  for (const [k, v] of Object.entries(config)) if (!isMarker(v, "fn") && k !== "style") out[k] = v;
+  return out;
+}
+
+function ComponentCard({ component, props }: { component: ComponentModel; props: ViewProps }) {
+  const { staticResult, focus, go, model } = props;
+  const focused = focus?.type === "component" && focus.uid === component.uid;
+  const ref = useFocus(focused);
+  const link = staticResult?.links[component.uid];
+  const finding = link?.findingId ? staticResult?.findings.find((f) => f.id === link.findingId) : undefined;
+  const renderCalls = renders(component);
+  const otherMethods = component.methods.filter((m) => !renderCalls.includes(m));
+  const style = getPath(component.config, ["style"]);
+  const config = configWithoutCallbacks(component.config);
+  const parent = component.parentUid ? model.components.find((c) => c.uid === component.parentUid) : undefined;
+  const extraInvocations = component.invocations.filter((i) => !component.callbacks.some((cb) => cb.name === i.name));
+  const merchantFindingsFor = (name: string) =>
+    (staticResult?.findings ?? []).filter((f) => !f.library && f.kinds.includes(`prop:${name.split(".").pop()}`)).slice(0, 3);
+  const configIsEmpty = isPlainSerialized(config) && Object.keys(config).length === 0;
+
+  return (
+    <div class={`card${focused ? " focused" : ""}`} ref={ref} data-testid="component-card" data-api={component.api}>
+      <div class="card-head">
+        <h3>{component.label}</h3>
+        <Badge kind="gen">{component.generation}</Badge>
+        <span class="mono muted">
+          {component.namespace}.{component.api}()
+        </span>
+        {parent && <span class="muted">from {parent.label}</span>}
+        <span class="spacer" />
+        <span class="muted">
+          {renderCalls.length} render{renderCalls.length === 1 ? "" : "s"} · {component.invocations.length} callback call{component.invocations.length === 1 ? "" : "s"}
+        </span>
+      </div>
+
+      {component.createError && <div class="alert error">Threw: {component.createError.message}</div>}
+
+      <div class="kv">
+        <span class="muted">Call site</span>
+        <span>
+          {component.callSite ? <span class="mono wrap" data-testid="call-site">{formatFrame(component.callSite)}</span> : <span class="muted">unknown</span>}
+          {link?.original && (
+            <div class="mono wrap original" data-testid="original-call-site">
+              ↳ {link.original.source}:{link.original.line}:{link.original.column}
+              {link.original.name ? ` (${link.original.name})` : ""}
+            </div>
+          )}
+          {finding && (
+            <div>
+              <a onClick={() => go("code", { type: "finding", id: finding.id })} data-testid="to-code">
+                Show where this lives in the bundle →
+              </a>
+            </div>
+          )}
+        </span>
+        {renderCalls.map((r) => (
+          <>
+            <span class="muted">{r.method}</span>
+            <span data-testid="render-target">
+              <span class="mono">{r.target?.selector || "(no target)"}</span>{" "}
+              {r.target &&
+                (!r.target.exists ? (
+                  <Badge kind="error">not found</Badge>
+                ) : r.target.visible === false ? (
+                  <Badge kind="warning">hidden: {r.target.hiddenReason}</Badge>
+                ) : (
+                  <Badge kind="ok">found, visible</Badge>
+                ))}
+              {r.target?.matchCount !== undefined && r.target.matchCount > 1 && <span class="muted"> {r.target.matchCount} elements match</span>}
+              {(r.outcome === "rejected" || r.outcome === "threw") && <span class="bad"> failed: {r.error?.message}</span>}
+              {r.durationMs !== undefined && r.outcome === "resolved" && <span class="muted"> · rendered in {ms(r.durationMs)}</span>}
+            </span>
+          </>
+        ))}
+      </div>
+
+      {link?.original?.snippet && (
+        <Section title="Original source at the call site" open={false}>
+          <CodeBlock code={link.original.snippet.lines.join("\n")} startLine={link.original.snippet.startLine} highlightLine={link.original.line} />
+        </Section>
+      )}
+
+      <Section title="Config" open testId="config">
+        {configIsEmpty ? <p class="hint">No options besides the callbacks{style !== undefined ? " and style" : ""} below.</p> : <ValueTree value={config} openDepth={2} />}
+      </Section>
+      {style !== undefined && (
+        <Section title="Style" open={false}>
+          <ValueTree value={style} openDepth={3} />
+        </Section>
+      )}
+
+      {component.callbacks.map((cb) => {
+        const invocations = component.invocations.filter((i) => i.name === cb.name);
+        return (
+          <Section
+            testId="callback"
+            title={<span class="mono" data-testid="callback-name">{cb.name}</span>}
+            count={invocations.length}
+            open={component.callbacks.length <= 4}
+            right={cb.looksLikeProxy ? <Badge kind="neutral">forwarding wrapper</Badge> : undefined}
+          >
+            {cb.looksLikeProxy && (
+              <p class="hint" data-testid="proxy-hint">
+                The SDK was given a small forwarding function (react-paypal-js does this), so the merchant's own code is not what is shown here.{" "}
+                {merchantFindingsFor(cb.name).length > 0 ? "It most likely lives here: " : `Look for ${cb.name} in the Code tab.`}
+                {merchantFindingsFor(cb.name).map((f) => (
+                  <a class="chip" onClick={() => go("code", { type: "finding", id: f.id })} data-testid="proxy-source-link">
+                    {f.original ? `${shortScript(f.original.source)}:${f.original.line}` : `${shortScript(f.scriptUrl)}:${f.start.line}:${f.start.col}`} →
+                  </a>
+                ))}
+              </p>
+            )}
+            <CodeBlock code={cb.source} pretty testId="callback-source" />
+            {cb.truncated && <p class="hint">Source truncated.</p>}
+            {invocations.length === 0 ? <p class="hint">Not called yet.</p> : invocations.map((inv) => <InvocationRow inv={inv} />)}
+          </Section>
+        );
+      })}
+
+      {extraInvocations.length > 0 && (
+        <Section title="Promises passed to the SDK" count={extraInvocations.length}>
+          {extraInvocations.map((inv) => (
+            <div>
+              <div class="mono">{inv.name}</div>
+              <InvocationRow inv={inv} />
+            </div>
+          ))}
+        </Section>
+      )}
+
+      {component.network.length > 0 && (
+        <Section title="Related requests" count={component.network.length}>
+          <NetworkTable calls={component.network} />
+        </Section>
+      )}
+
+      {otherMethods.length > 0 && (
+        <Section title="Other calls" count={otherMethods.length} open={false}>
+          <table class="grid compact">
+            <tbody>
+              {otherMethods.map((m) => (
+                <tr>
+                  <td class="mono">{m.method}()</td>
+                  <td>
+                    {m.args.length > 0 && m.args.map((a) => <ValueTree value={a} openDepth={0} />)}
+                  </td>
+                  <td>
+                    {m.outcome === "rejected" || m.outcome === "threw" ? (
+                      <span class="bad">{m.error?.message}</span>
+                    ) : m.value !== undefined ? (
+                      <ValueTree value={m.value} name="→" openDepth={0} />
+                    ) : (
+                      <span class="muted">{m.outcome ?? "pending"}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+
+      <Section title="Stack at creation" open={false}>
+        <ol class="stack">
+          {component.stack.map((f, i) => (
+            <li class="mono wrap">
+              {formatFrame(f)}
+              {link?.frames[i] && (
+                <div class="original">
+                  ↳ {link.frames[i]!.source}:{link.frames[i]!.line}:{link.frames[i]!.column}
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      </Section>
+    </div>
+  );
+}
+
+export function ComponentsTab(props: ViewProps) {
+  const { model } = props;
+  const elements = model.domElements;
+  if (model.components.length === 0 && elements.length === 0) {
+    return (
+      <div class="tab-body">
+        <p class="empty">No PayPal component has been created on this page yet.</p>
+      </div>
+    );
+  }
+  return (
+    <div class="tab-body" data-testid="tab-components">
+      {model.components.map((c) => (
+        <ComponentCard key={c.uid} component={c} props={props} />
+      ))}
+      {elements.length > 0 && (
+        <Section title="PayPal elements in the page" count={elements.length}>
+          <table class="grid compact">
+            <thead>
+              <tr>
+                <th>Element</th>
+                <th>Attributes</th>
+                <th>State</th>
+              </tr>
+            </thead>
+            <tbody>
+              {elements.map((d) => (
+                <tr>
+                  <td class="mono">{d.kind === "message-attr" ? d.target.selector : `<${d.tag}>`}</td>
+                  <td class="mono wrap">
+                    {Object.entries(d.attrs)
+                      .map(([k, v]) => (v ? `${k}="${v}"` : k))
+                      .join(" ")}
+                  </td>
+                  <td>{d.target.visible === false ? <Badge kind="warning">hidden: {d.target.hiddenReason}</Badge> : <Badge kind="ok">visible</Badge>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Timeline
+// ---------------------------------------------------------------------------------------------
+
+const KIND_LABEL: Record<TimelineItem["kind"], string> = {
+  "sdk-script": "SDK",
+  "sdk-loaded": "SDK",
+  "sdk-global": "SDK",
+  create: "Create",
+  method: "Call",
+  callback: "Callback",
+  action: "Action",
+  network: "Network",
+  api: "API",
+  dom: "DOM",
+  note: "Note",
+};
+
+export function TimelineTab({ model, go }: ViewProps) {
+  const groups = useMemo(() => Array.from(new Set(model.timeline.map((t) => KIND_LABEL[t.kind]))), [model.timeline]);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const items = model.timeline.filter((t) => !hidden.includes(KIND_LABEL[t.kind]));
+  if (model.timeline.length === 0) {
+    return (
+      <div class="tab-body">
+        <p class="empty">Nothing has happened yet.</p>
+      </div>
+    );
+  }
+  return (
+    <div class="tab-body" data-testid="tab-timeline">
+      <div class="filters">
+        {groups.map((g) => (
+          <label class="filter">
+            <input
+              type="checkbox"
+              checked={!hidden.includes(g)}
+              onChange={() => setHidden(hidden.includes(g) ? hidden.filter((h) => h !== g) : [...hidden, g])}
+            />
+            {g}
+          </label>
+        ))}
+      </div>
+      <table class="grid timeline">
+        <thead>
+          <tr>
+            <th class="num">+ms</th>
+            <th>Type</th>
+            <th>Event</th>
+            <th class="num">Took</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => (
+            <tr class={item.level ?? ""} data-kind={item.kind}>
+              <td class="num mono">{item.offsetMs}</td>
+              <td>
+                <Badge kind={`kind-${item.kind}`}>{KIND_LABEL[item.kind]}</Badge>
+              </td>
+              <td>
+                {item.componentUid ? (
+                  <a onClick={() => go("components", { type: "component", uid: item.componentUid! })}>{item.title}</a>
+                ) : (
+                  item.title
+                )}
+                {item.detail && <div class="muted mono wrap">{item.detail}</div>}
+              </td>
+              <td class="num mono">{ms(item.durationMs)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Code
+// ---------------------------------------------------------------------------------------------
+
+function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewProps }) {
+  const { focus, go, model } = props;
+  const focused = focus?.type === "finding" && focus.id === finding.id;
+  const ref = useFocus(focused);
+  const hasOriginal = !!finding.original?.snippet;
+  const [view, setView] = useState<"original" | "bundle">(hasOriginal ? "original" : "bundle");
+  const labels = Array.from(new Set(finding.matches.map((m) => m.label)));
+  const components = (finding.runtimeComponentUids ?? []).map((uid) => model.components.find((c) => c.uid === uid)).filter(Boolean) as ComponentModel[];
+  return (
+    <div class={`card${focused ? " focused" : ""}`} ref={ref} data-testid="finding-card">
+      <div class="card-head">
+        <h3 class="mono">
+          {shortScript(finding.scriptUrl)}:{finding.start.line}:{finding.start.col}
+        </h3>
+        {finding.library && <Badge kind="neutral">inside {finding.library}</Badge>}
+        {finding.parseMode === "loose" && <Badge kind="neutral">parsed tolerantly</Badge>}
+        {finding.parseMode === "text" && <Badge kind="warning">could not parse — text match</Badge>}
+        <span class="spacer" />
+        {components.map((c) => (
+          <a class="chip" onClick={() => go("components", { type: "component", uid: c.uid })} data-testid="to-component">
+            ran as {c.label} →
+          </a>
+        ))}
+      </div>
+      <div class="chips">
+        {labels.slice(0, 14).map((l) => (
+          <span class="chip static">{l}</span>
+        ))}
+      </div>
+      <div class="kv">
+        <span class="muted">Bundle</span>
+        <span class="mono wrap">{finding.scriptUrl}</span>
+        {finding.original && (
+          <>
+            <span class="muted">Original</span>
+            <span class="mono wrap" data-testid="finding-original">
+              {finding.original.source}:{finding.original.line}
+            </span>
+          </>
+        )}
+      </div>
+      {hasOriginal && (
+        <div class="seg">
+          <button type="button" class={view === "original" ? "on" : ""} onClick={() => setView("original")}>
+            Original source
+          </button>
+          <button type="button" class={view === "bundle" ? "on" : ""} onClick={() => setView("bundle")}>
+            Bundle (pretty-printed)
+          </button>
+        </div>
+      )}
+      {view === "original" && finding.original?.snippet ? (
+        <CodeBlock code={finding.original.snippet.lines.join("\n")} startLine={finding.original.snippet.startLine} testId="finding-code" />
+      ) : (
+        <CodeBlock code={finding.pretty ?? finding.code} pretty={!finding.pretty} testId="finding-code" />
+      )}
+    </div>
+  );
+}
+
+export function CodeTab(props: ViewProps) {
+  const { staticResult, staticBusy, runStatic } = props;
+  const [showLibrary, setShowLibrary] = useState(false);
+  if (!staticResult) {
+    return (
+      <div class="tab-body" data-testid="tab-code">
+        <p class="empty">{staticBusy ? "Reading and analysing the page's scripts…" : "Static analysis has not run yet."}</p>
+        {!staticBusy && (
+          <button class="btn" type="button" onClick={runStatic}>
+            Analyse scripts
+          </button>
+        )}
+      </div>
+    );
+  }
+  const merchant = staticResult.findings.filter((f) => !f.library);
+  const library = staticResult.findings.filter((f) => f.library);
+  const analysed = staticResult.scripts.filter((s) => s.status === "analyzed");
+  return (
+    <div class="tab-body" data-testid="tab-code" data-ready="true">
+      <div class="toolbar-row">
+        <span class="muted">
+          {staticResult.findings.length} finding{staticResult.findings.length === 1 ? "" : "s"} in {analysed.length} of {staticResult.scripts.length} scripts
+          {staticResult.source === "fetch" && " · sources fetched directly (open inside DevTools for full coverage)"}
+        </span>
+        <span class="spacer" />
+        <button class="btn small" type="button" onClick={runStatic} disabled={staticBusy}>
+          {staticBusy ? "Analysing…" : "Re-run"}
+        </button>
+      </div>
+      {staticResult.error && <div class="alert warning">{staticResult.error}</div>}
+
+      {merchant.length === 0 && <p class="empty">No PayPal-related code was found in the page's own scripts.</p>}
+      {merchant.map((f) => (
+        <FindingCard key={f.id} finding={f} props={props} />
+      ))}
+
+      {library.length > 0 && (
+        <div class="library-toggle">
+          <label class="filter">
+            <input type="checkbox" checked={showLibrary} onChange={() => setShowLibrary(!showLibrary)} />
+            Show {library.length} finding{library.length === 1 ? "" : "s"} inside wrapper libraries (paypal-js, react-paypal-js)
+          </label>
+        </div>
+      )}
+      {showLibrary && library.map((f) => <FindingCard key={f.id} finding={f} props={props} />)}
+
+      <Section title="Scripts examined" count={staticResult.scripts.length} open={false}>
+        <table class="grid compact" data-testid="scripts-table">
+          <thead>
+            <tr>
+              <th>Script</th>
+              <th class="num">Size</th>
+              <th>Result</th>
+              <th>Source map</th>
+            </tr>
+          </thead>
+          <tbody>
+            {staticResult.scripts.map((s) => (
+              <tr>
+                <td class="mono wrap">{s.url}</td>
+                <td class="num">{s.bytes ? `${Math.round(s.bytes / 1024)} kB` : ""}</td>
+                <td>
+                  {s.status === "analyzed"
+                    ? `${s.findings} finding${s.findings === 1 ? "" : "s"}`
+                    : s.status === "skipped-vendor"
+                      ? "PayPal's own script — skipped"
+                      : s.status === "not-relevant"
+                        ? "nothing PayPal-related"
+                        : s.status === "too-large"
+                          ? "too large"
+                          : "could not be read"}
+                </td>
+                <td>
+                  {s.map === "mapped" ? "loaded" : s.map === "no-comment" ? "none" : s.map === "unreachable" ? "referenced but not reachable" : s.map === "invalid" ? "invalid" : ""}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issues
+// ---------------------------------------------------------------------------------------------
+
+export function IssuesTab({ issues, go, model }: ViewProps) {
+  if (!model.detected) {
+    return (
+      <div class="tab-body">
+        <p class="empty">No PayPal SDK detected, so there is nothing to check.</p>
+      </div>
+    );
+  }
+  if (issues.length === 0) {
+    return (
+      <div class="tab-body" data-testid="tab-issues">
+        <p class="empty">No issues found by the checks that could run.</p>
+      </div>
+    );
+  }
+  return (
+    <div class="tab-body" data-testid="tab-issues">
+      {issues.map((issue) => (
+        <div class={`card issue ${issue.severity}`} data-testid="issue" data-rule={issue.ruleId} data-severity={issue.severity}>
+          <div class="card-head">
+            <Badge kind={issue.severity}>{SEVERITY_LABEL[issue.severity]}</Badge>
+            <h3>{issue.title}</h3>
+            <span class="spacer" />
+            <span class="muted">confidence: {issue.confidence}</span>
+          </div>
+          <p class="desc">{issue.description}</p>
+          <ul class="evidence">
+            {issue.evidence.map((ev) => (
+              <li>
+                <strong>{ev.label}</strong>
+                {ev.detail && <span class="mono wrap"> — {ev.detail}</span>}
+                {ev.componentUid && (
+                  <a class="jump" onClick={() => go("components", { type: "component", uid: ev.componentUid! })}>
+                    component →
+                  </a>
+                )}
+                {ev.findingId && (
+                  <a class="jump" onClick={() => go("code", { type: "finding", id: ev.findingId! })}>
+                    code →
+                  </a>
+                )}
+                {ev.loadId && (
+                  <a class="jump" onClick={() => go("sdk")}>
+                    SDK load →
+                  </a>
+                )}
+                {ev.code && <CodeBlock code={ev.code} pretty />}
+              </li>
+            ))}
+          </ul>
+          <div class="issue-foot">
+            <a href={issue.docs} target="_blank" rel="noreferrer">
+              PayPal docs ↗
+            </a>
+            <span class="muted mono">{issue.ruleId}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}

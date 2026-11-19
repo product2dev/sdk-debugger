@@ -1,0 +1,609 @@
+import type {
+  ErrorInfo,
+  Frame,
+  Generation,
+  PpiEvent,
+  Serialized,
+  StoredEvent,
+  TargetInfo,
+} from "../shared/events";
+import { isMarker, isPlainSerialized } from "../shared/serialize";
+import { parseSdkUrl, type ParsedSdkUrl } from "../detectors/paypal/sdk-url";
+
+/**
+ * Folds the raw event log into a structured description of the integration. Pure: the same code
+ * runs in the service worker (for the badge), in the panel, and in unit tests.
+ */
+
+export interface SdkLoad {
+  id: string;
+  detector: string;
+  frameId: number;
+  frameUrl: string;
+  isTop: boolean;
+  src: string;
+  attrs: Record<string, string>;
+  insertedBy: "parser" | "dynamic" | "existing";
+  async: boolean;
+  defer: boolean;
+  inHead: boolean;
+  t: number;
+  loaded?: boolean;
+  loadMs?: number;
+  parsed: ParsedSdkUrl;
+}
+
+export interface CallbackDef {
+  name: string;
+  source: string;
+  fnName: string;
+  truncated: boolean;
+  /** The function is a forwarding wrapper (e.g. react-paypal-js proxies props), not merchant logic. */
+  looksLikeProxy: boolean;
+}
+
+export interface NetworkCall {
+  requestId: number;
+  api: "fetch" | "xhr";
+  method: string;
+  url: string;
+  attribution: "sync" | "pending" | "adopted";
+  callback?: string;
+  t: number;
+  status?: number;
+  ok?: boolean;
+  durationMs?: number;
+  error?: string;
+  requestBody?: string;
+  responseBody?: string;
+  stack?: Frame[];
+  finished: boolean;
+}
+
+export interface ActionCall {
+  path: string;
+  args: Serialized[];
+  t: number;
+}
+
+export interface Invocation {
+  id: number;
+  name: string;
+  args: Serialized[];
+  t: number;
+  outcome?: "returned" | "resolved" | "threw" | "rejected";
+  wasAsync?: boolean;
+  value?: Serialized;
+  error?: ErrorInfo;
+  durationMs?: number;
+  actionCalls: ActionCall[];
+  network: NetworkCall[];
+}
+
+export interface MethodCall {
+  callId: number;
+  method: string;
+  args: Serialized[];
+  target?: TargetInfo;
+  stack: Frame[];
+  t: number;
+  outcome?: "returned" | "resolved" | "threw" | "rejected";
+  value?: Serialized;
+  error?: ErrorInfo;
+  durationMs?: number;
+}
+
+export interface ComponentModel {
+  /** Unique across frames: `<frameId>:<componentId>`. */
+  uid: string;
+  /** Short label for the UI, e.g. `Buttons #1`. */
+  label: string;
+  detector: string;
+  frameId: number;
+  frameUrl: string;
+  parentUid?: string;
+  api: string;
+  generation: Generation;
+  namespace: string;
+  config: Serialized;
+  callbacks: CallbackDef[];
+  stack: Frame[];
+  callSite?: Frame;
+  t: number;
+  createError?: ErrorInfo;
+  methods: MethodCall[];
+  invocations: Invocation[];
+  /** Requests attributed to the component but not to one callback invocation. */
+  network: NetworkCall[];
+}
+
+export interface TimelineItem {
+  t: number;
+  /** Milliseconds since the first captured event. */
+  offsetMs: number;
+  kind:
+    | "sdk-script"
+    | "sdk-loaded"
+    | "sdk-global"
+    | "create"
+    | "method"
+    | "callback"
+    | "action"
+    | "network"
+    | "api"
+    | "dom"
+    | "note";
+  title: string;
+  detail?: string;
+  level?: "error" | "warning";
+  durationMs?: number;
+  componentUid?: string;
+  frameId: number;
+}
+
+export interface Model {
+  pageUrl: string;
+  detected: boolean;
+  startT: number;
+  loads: SdkLoad[];
+  globals: { namespace: string; generation: Generation; version?: string; keys: string[]; t: number; frameId: number }[];
+  components: ComponentModel[];
+  apiCalls: { namespace: string; name: string; args: Serialized[]; result?: Serialized; error?: ErrorInfo; stack: Frame[]; t: number }[];
+  domElements: { kind: "message-attr" | "web-component"; tag: string; attrs: Record<string, string>; target: TargetInfo; t: number }[];
+  envEvidence: { env: "sandbox" | "production"; source: string }[];
+  env: "sandbox" | "production" | "unknown";
+  envReason: string;
+  generations: Generation[];
+  timeline: TimelineItem[];
+  notes: { level: "info" | "warning"; message: string }[];
+  eventCount: number;
+}
+
+/**
+ * A function that only forwards its arguments somewhere else, e.g. react-paypal-js's prop proxies:
+ * `function(){for(...)n[r]=arguments[r];return e[t].apply(e,n)}` or `(...a) => ref.current[k](...a)`.
+ */
+export function looksLikeForwarder(source: string): boolean {
+  if (source.length > 400) return false;
+  if (/\barguments\b/.test(source) && /\.apply\(/.test(source) && !/\bfetch\b|\bawait\b/.test(source)) return true;
+  if (/^\(?\.\.\.(\w+)\)?\s*=>\s*[\w.$\[\]]+\(\.\.\.\1\)\s*;?$/.test(source.trim())) return true;
+  return /\.current\b/.test(source) && source.length < 200;
+}
+
+function extractCallbacks(config: Serialized): CallbackDef[] {
+  const out: CallbackDef[] = [];
+  if (!isPlainSerialized(config)) return out;
+  const add = (name: string, marker: { [k: string]: Serialized }) => {
+    const source = String(marker.src ?? "");
+    out.push({
+      name,
+      source,
+      fnName: String(marker.name ?? ""),
+      truncated: marker.truncated === true,
+      looksLikeProxy: looksLikeForwarder(source),
+    });
+  };
+  for (const [key, value] of Object.entries(config)) {
+    if (isMarker(value, "fn")) add(key, value);
+    else if (key === "inputEvents" && isPlainSerialized(value)) {
+      for (const [innerKey, inner] of Object.entries(value)) {
+        if (isMarker(inner, "fn")) add(`${key}.${innerKey}`, inner);
+      }
+    }
+  }
+  return out;
+}
+
+function shortUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.pathname + (u.search ? "?…" : "");
+  } catch {
+    return url;
+  }
+}
+
+function describeOutcome(outcome: string | undefined, error?: ErrorInfo): string {
+  if (!outcome) return "";
+  if (outcome === "threw" || outcome === "rejected") return `${outcome}: ${error?.message ?? "error"}`;
+  return outcome;
+}
+
+export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string): Model {
+  const sorted = (events as StoredEvent[])
+    .map((e) => ({ ...e, frameId: e.frameId ?? 0 }))
+    .sort((a, b) => a.t - b.t || a.frameId - b.frameId || a.seq - b.seq);
+
+  const model: Model = {
+    pageUrl,
+    detected: false,
+    startT: sorted.length ? sorted[0].t : 0,
+    loads: [],
+    globals: [],
+    components: [],
+    apiCalls: [],
+    domElements: [],
+    envEvidence: [],
+    env: "unknown",
+    envReason: "",
+    generations: [],
+    timeline: [],
+    notes: [],
+    eventCount: sorted.length,
+  };
+
+  const loads = new Map<string, SdkLoad>();
+  const components = new Map<string, ComponentModel>();
+  const invocations = new Map<string, { inv: Invocation; component: ComponentModel }>();
+  const methodCalls = new Map<string, MethodCall>();
+  const requests = new Map<string, NetworkCall>();
+  const apiCounts = new Map<string, number>();
+
+  const offset = (t: number) => Math.max(0, Math.round(t - model.startT));
+  const push = (e: StoredEvent, item: Omit<TimelineItem, "t" | "offsetMs" | "frameId">) =>
+    model.timeline.push({ ...item, t: e.t, offsetMs: offset(e.t), frameId: e.frameId });
+
+  // Components first: a request can be attributed to a component after the fact (carrying its own,
+  // earlier, timestamp), so it may sort before the event that created the component.
+  for (const e of sorted) {
+    if (e.type !== "component-create") continue;
+    const n = (apiCounts.get(e.api) ?? 0) + 1;
+    apiCounts.set(e.api, n);
+    const uid = `${e.frameId}:${e.componentId}`;
+    components.set(uid, {
+      uid,
+      label: `${e.api} #${n}`,
+      detector: e.detector,
+      frameId: e.frameId,
+      frameUrl: e.frameUrl,
+      parentUid: e.parentId !== undefined ? `${e.frameId}:${e.parentId}` : undefined,
+      api: e.api,
+      generation: e.generation,
+      namespace: e.namespace,
+      config: e.config,
+      callbacks: extractCallbacks(e.config),
+      stack: e.stack,
+      callSite: e.stack[0],
+      t: e.t,
+      createError: e.error,
+      methods: [],
+      invocations: [],
+      network: [],
+    });
+  }
+
+  for (const e of sorted) {
+    const key = (id: number | string) => `${e.frameId}:${id}`;
+    switch (e.type) {
+      case "sdk-script": {
+        const load: SdkLoad = {
+          id: key(e.scriptId),
+          detector: e.detector,
+          frameId: e.frameId,
+          frameUrl: e.frameUrl,
+          isTop: e.isTop,
+          src: e.src,
+          attrs: e.attrs,
+          insertedBy: e.insertedBy,
+          async: e.async,
+          defer: e.defer,
+          inHead: e.inHead,
+          t: e.t,
+          parsed: parseSdkUrl(e.src, e.attrs),
+        };
+        loads.set(load.id, load);
+        model.loads.push(load);
+        push(e, {
+          kind: "sdk-script",
+          title: `SDK script ${e.insertedBy === "dynamic" ? "inserted by script" : "found in HTML"} (${load.parsed.generation})`,
+          detail: e.src,
+        });
+        break;
+      }
+      case "sdk-script-loaded": {
+        const load = loads.get(key(e.scriptId));
+        if (load) {
+          load.loaded = e.ok;
+          load.loadMs = e.durationMs;
+        }
+        push(e, {
+          kind: "sdk-loaded",
+          title: e.ok ? "SDK script loaded" : "SDK script failed to load",
+          level: e.ok ? undefined : "error",
+          durationMs: e.durationMs,
+          detail: load?.src,
+        });
+        break;
+      }
+      case "sdk-global": {
+        model.globals.push({
+          namespace: e.namespace,
+          generation: e.generation,
+          version: e.version,
+          keys: e.keys,
+          t: e.t,
+          frameId: e.frameId,
+        });
+        push(e, {
+          kind: "sdk-global",
+          title: `window.${e.namespace} ready (${e.generation}${e.version ? " " + e.version : ""})`,
+          detail: e.keys.join(", "),
+        });
+        break;
+      }
+      case "component-create": {
+        const component = components.get(key(e.componentId))!;
+        model.components.push(component);
+        push(e, {
+          kind: "create",
+          title: `${e.namespace}.${e.api}() → ${component.label}`,
+          detail: component.callbacks.length ? `callbacks: ${component.callbacks.map((c) => c.name).join(", ")}` : undefined,
+          componentUid: component.uid,
+        });
+        break;
+      }
+      case "component-method": {
+        const component = components.get(key(e.componentId));
+        if (!component) break;
+        const call: MethodCall = {
+          callId: e.callId,
+          method: e.method,
+          args: e.args,
+          target: e.target,
+          stack: e.stack,
+          t: e.t,
+        };
+        component.methods.push(call);
+        methodCalls.set(key(e.callId), call);
+        let detail: string | undefined;
+        let level: TimelineItem["level"];
+        if (e.target) {
+          detail = `target ${e.target.selector || "(none)"}`;
+          if (!e.target.exists) {
+            detail += " — not found";
+            level = "error";
+          } else if (e.target.visible === false) {
+            detail += ` — hidden (${e.target.hiddenReason})`;
+            level = "warning";
+          }
+        }
+        push(e, { kind: "method", title: `${component.label}.${e.method}()`, detail, level, componentUid: component.uid });
+        break;
+      }
+      case "component-method-result": {
+        const component = components.get(key(e.componentId));
+        if (!component) break;
+        const failed = e.outcome === "threw" || e.outcome === "rejected";
+        if (e.method === "(create)") {
+          component.createError = e.error;
+          push(e, {
+            kind: "create",
+            title: `${component.label} failed to create`,
+            detail: e.error?.message,
+            level: "error",
+            componentUid: component.uid,
+          });
+          break;
+        }
+        const call = methodCalls.get(key(e.callId));
+        if (call) {
+          call.outcome = e.outcome;
+          call.value = e.value;
+          call.error = e.error;
+          call.durationMs = e.durationMs;
+        }
+        if (failed || e.durationMs > 5) {
+          push(e, {
+            kind: "method",
+            title: `${component.label}.${e.method}() ${describeOutcome(e.outcome, e.error)}`,
+            level: failed ? "error" : undefined,
+            durationMs: e.durationMs,
+            componentUid: component.uid,
+          });
+        }
+        break;
+      }
+      case "callback-start": {
+        const component = components.get(key(e.componentId));
+        if (!component) break;
+        const inv: Invocation = { id: e.invocationId, name: e.name, args: e.args, t: e.t, actionCalls: [], network: [] };
+        component.invocations.push(inv);
+        invocations.set(key(e.invocationId), { inv, component });
+        push(e, { kind: "callback", title: `${component.label} → ${e.name} called`, componentUid: component.uid });
+        break;
+      }
+      case "callback-end": {
+        const found = invocations.get(key(e.invocationId));
+        if (!found) break;
+        const { inv, component } = found;
+        inv.outcome = e.outcome;
+        inv.wasAsync = e.wasAsync;
+        inv.value = e.value;
+        inv.error = e.error;
+        inv.durationMs = e.durationMs;
+        const failed = e.outcome === "threw" || e.outcome === "rejected";
+        let detail: string | undefined;
+        if (failed) detail = e.error?.message;
+        else if (typeof e.value === "string") detail = `→ "${e.value}"`;
+        push(e, {
+          kind: "callback",
+          title: `${component.label} → ${e.name} ${failed ? e.outcome : e.wasAsync ? "resolved" : "returned"}`,
+          detail,
+          level: failed ? "error" : undefined,
+          durationMs: e.durationMs,
+          componentUid: component.uid,
+        });
+        break;
+      }
+      case "action-call": {
+        const found = invocations.get(key(e.invocationId));
+        if (!found) break;
+        found.inv.actionCalls.push({ path: e.path, args: e.args, t: e.t });
+        push(e, {
+          kind: "action",
+          title: `${found.component.label} → ${e.callback}: actions.${e.path}()`,
+          componentUid: found.component.uid,
+        });
+        break;
+      }
+      case "network": {
+        const id = key(e.requestId);
+        let call = requests.get(id);
+        const component = e.componentId !== undefined ? components.get(key(e.componentId)) : undefined;
+        if (!call) {
+          call = {
+            requestId: e.requestId,
+            api: e.api,
+            method: e.method,
+            url: e.url,
+            attribution: e.attribution,
+            callback: e.callback,
+            t: e.t,
+            stack: e.stack,
+            finished: false,
+          };
+          requests.set(id, call);
+          const inv = e.invocationId !== undefined ? invocations.get(key(e.invocationId)) : undefined;
+          if (inv) inv.inv.network.push(call);
+          else if (component) component.network.push(call);
+        }
+        if (e.requestBody !== undefined) call.requestBody = e.requestBody;
+        if (e.phase === "start") {
+          push(e, {
+            kind: "network",
+            title: `${e.method} ${shortUrl(e.url)}`,
+            detail: `${e.callback ? `during ${e.callback}` : ""}${e.attribution === "sync" ? "" : " (attributed by timing)"}`.trim(),
+            componentUid: component?.uid,
+          });
+        } else {
+          call.finished = true;
+          call.status = e.status;
+          call.ok = e.ok;
+          call.durationMs = e.durationMs;
+          call.error = e.error;
+          if (e.responseBody !== undefined) call.responseBody = e.responseBody;
+          const failed = !!e.error || (e.status !== undefined && e.status >= 400);
+          push(e, {
+            kind: "network",
+            title: `${e.method} ${shortUrl(e.url)} → ${e.error ? "failed" : e.status}`,
+            detail: e.error,
+            level: failed ? "error" : undefined,
+            durationMs: e.durationMs,
+            componentUid: component?.uid,
+          });
+        }
+        break;
+      }
+      case "api-call": {
+        model.apiCalls.push({
+          namespace: e.namespace,
+          name: e.name,
+          args: e.args,
+          result: e.result,
+          error: e.error,
+          stack: e.stack,
+          t: e.t,
+        });
+        push(e, { kind: "api", title: `${e.namespace}.${e.name}()`, level: e.error ? "error" : undefined });
+        break;
+      }
+      case "dom-element": {
+        model.domElements.push({ kind: e.kind, tag: e.tag, attrs: e.attrs, target: e.target, t: e.t });
+        push(e, {
+          kind: "dom",
+          title: e.kind === "message-attr" ? "Pay Later message element (data-pp-message)" : `<${e.tag}> web component`,
+          detail: e.target.selector,
+        });
+        break;
+      }
+      case "env-evidence": {
+        model.envEvidence.push({ env: e.env, source: e.source });
+        break;
+      }
+      case "note": {
+        model.notes.push({ level: e.level, message: e.message });
+        push(e, { kind: "note", title: e.message, level: e.level === "warning" ? "warning" : undefined });
+        break;
+      }
+    }
+  }
+
+  model.detected =
+    model.loads.length > 0 || model.components.length > 0 || model.globals.length > 0 || model.domElements.length > 0;
+
+  const gens = new Set<Generation>();
+  for (const l of model.loads) if (l.parsed.generation !== "unknown") gens.add(l.parsed.generation);
+  for (const g of model.globals) if (g.generation !== "unknown") gens.add(g.generation);
+  for (const c of model.components) if (c.generation !== "unknown") gens.add(c.generation);
+  model.generations = Array.from(gens).sort();
+
+  const sandboxEvidence = model.envEvidence.find((x) => x.env === "sandbox");
+  const productionEvidence = model.envEvidence.find((x) => x.env === "production");
+  const sandboxLoad = model.loads.find((l) => l.parsed.env === "sandbox");
+  const productionLoad = model.loads.find((l) => l.parsed.env === "production");
+  if (sandboxLoad) {
+    model.env = "sandbox";
+    model.envReason = sandboxLoad.parsed.envReason;
+  } else if (sandboxEvidence) {
+    model.env = "sandbox";
+    model.envReason = `the SDK made a ${sandboxEvidence.source}`;
+  } else if (productionLoad) {
+    model.env = "production";
+    model.envReason = productionLoad.parsed.envReason;
+  } else if (productionEvidence) {
+    model.env = "production";
+    model.envReason = `the SDK rendered an ${productionEvidence.source}`;
+  } else if (model.loads.length) {
+    model.envReason = "a real client ID is used and nothing on the page shows which environment it belongs to yet";
+  }
+
+  return model;
+}
+
+// -------------------------------------------------------------------------------------------
+// Helpers shared by rules, summary and UI
+// -------------------------------------------------------------------------------------------
+
+export function v5Loads(model: Model): SdkLoad[] {
+  return model.loads.filter((l) => l.parsed.generation === "v5");
+}
+
+export function topLevelLoads(model: Model): SdkLoad[] {
+  return model.loads.filter((l) => l.isTop);
+}
+
+export function renders(component: ComponentModel): MethodCall[] {
+  return component.methods.filter((m) => m.method === "render" || m.method.endsWith(".render"));
+}
+
+export function hasCallback(component: ComponentModel, name: string): boolean {
+  return component.callbacks.some((c) => c.name === name);
+}
+
+export function allInvocations(model: Model): { component: ComponentModel; inv: Invocation }[] {
+  const out: { component: ComponentModel; inv: Invocation }[] = [];
+  for (const component of model.components) for (const inv of component.invocations) out.push({ component, inv });
+  return out;
+}
+
+export function allNetwork(component: ComponentModel): NetworkCall[] {
+  return [...component.network, ...component.invocations.flatMap((i) => i.network)];
+}
+
+/** Heuristic: a live merchant site rather than localhost / a dev or staging host. */
+export function isProductionHost(pageUrl: string): boolean {
+  let host: string;
+  try {
+    const url = new URL(pageUrl);
+    if (url.protocol === "file:") return false;
+    host = url.hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host === "[::1]") return false;
+  if (/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.0\.0\.0)/.test(host)) return false;
+  if (/\.(local|test|internal|example|invalid|lan)$/.test(host)) return false;
+  if (/(^|[.-])(dev|develop|development|staging|stage|stg|qa|uat|test|testing|sandbox|preprod|pre-prod|preview|demo|beta|local|ngrok|ngrok-free)([.-]|$)/.test(host)) return false;
+  if (/\.(ngrok\.io|ngrok-free\.app|vercel\.app|netlify\.app|herokuapp\.com|pages\.dev|glitch\.me|codesandbox\.io|stackblitz\.io|web\.app|github\.io)$/.test(host)) return false;
+  return true;
+}

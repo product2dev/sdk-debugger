@@ -1,0 +1,48 @@
+{
+  "v5-server": {
+    "entry": "app.js",
+    "sourceMap": "external",
+    "description": "v5 Buttons, server-side create and capture"
+  },
+  "v5-client-order": {
+    "entry": "app.js",
+    "sourceMap": "none",
+    "description": "v5 Buttons with actions.order.create / capture in the browser"
+  },
+  "v5-cardfields-messages": {
+    "entry": "app.js",
+    "sourceMap": "inline",
+    "description": "v5 Buttons + CardFields + Messages"
+  },
+  "v5-namespace": {
+    "entry": "app.js",
+    "sourceMap": "none",
+    "description": "v5 with data-namespace, standalone Pay Later button, XHR"
+  },
+  "react": {
+    "entry": "app.jsx",
+    "bundle": true,
+    "sourceMap": "external",
+    "description": "@paypal/react-paypal-js"
+  },
+  "v6-onetime": {
+    "entry": "app.js",
+    "sourceMap": "none",
+    "description": "v6 createInstance + one-time payment session"
+  },
+  "duplicate-sdk": {
+    "entry": "app.js",
+    "sourceMap": "none",
+    "description": "SDK loaded twice with conflicting params"
+  },
+  "spa-rerender": {
+    "entry": "app.js",
+    "sourceMap": "external",
+    "description": "SPA that re-renders buttons; hidden and missing containers"
+  },
+  "iframe-host": {
+    "entry": null,
+    "sourceMap": "none",
+    "description": "v5 checkout embedded in a same-site iframe"
+  }
+}

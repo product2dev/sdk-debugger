@@ -1,0 +1,306 @@
+import { render } from "preact";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { DEFAULT_SETTINGS, type PanelPortMessage, type Settings, type StoredEvent } from "../shared/events";
+import { redactEvents } from "../shared/redact";
+import { buildModel } from "../analysis/model";
+import { countIssues, runLint } from "../analysis/lint";
+import { buildJsonReport, buildMarkdownReport, type ReportInput } from "../analysis/report";
+import { prettyPrint } from "../analysis/pretty";
+import { runStaticAnalysis, type StaticResult } from "./static-runner";
+import { CodeTab, ComponentsTab, IssuesTab, SdkLoadTab, SummaryTab, TimelineTab, type Focus, type TabId, type ViewProps } from "./tabs";
+import { copyText, downloadText } from "./ui";
+
+const inDevtools = typeof chrome !== "undefined" && !!chrome.devtools?.inspectedWindow;
+const tabId: number | undefined = inDevtools
+  ? chrome.devtools.inspectedWindow.tabId
+  : Number(new URLSearchParams(location.search).get("tabId")) || undefined;
+
+document.documentElement.dataset.theme =
+  inDevtools && chrome.devtools.panels.themeName === "default" ? "light" : "dark";
+
+const TABS: { id: TabId; label: string }[] = [
+  { id: "summary", label: "Summary" },
+  { id: "sdk", label: "SDK Load" },
+  { id: "components", label: "Components" },
+  { id: "timeline", label: "Timeline" },
+  { id: "code", label: "Code" },
+  { id: "issues", label: "Issues" },
+];
+
+function useCapture(): { url: string; events: StoredEvent[]; connected: boolean; clear: () => void } {
+  const [url, setUrl] = useState("");
+  const [events, setEvents] = useState<StoredEvent[]>([]);
+  const [connected, setConnected] = useState(false);
+  const portRef = useRef<chrome.runtime.Port | null>(null);
+
+  useEffect(() => {
+    if (tabId === undefined) return;
+    let closed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      if (closed) return;
+      let port: chrome.runtime.Port;
+      try {
+        port = chrome.runtime.connect({ name: "ppi-panel" });
+      } catch {
+        retry = setTimeout(connect, 1000);
+        return;
+      }
+      portRef.current = port;
+      port.onMessage.addListener((message: PanelPortMessage) => {
+        if (message.type === "snapshot") {
+          setConnected(true);
+          setUrl(message.url);
+          setEvents(message.events);
+        } else if (message.type === "events") {
+          setEvents((prev) => prev.concat(message.events));
+        } else if (message.type === "reset") {
+          setUrl(message.url);
+          setEvents([]);
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        // The service worker was stopped; it restores its buffer when it wakes up again.
+        portRef.current = null;
+        setConnected(false);
+        retry = setTimeout(connect, 500);
+      });
+      port.postMessage({ type: "init", tabId });
+    };
+    connect();
+    return () => {
+      closed = true;
+      if (retry) clearTimeout(retry);
+      portRef.current?.disconnect();
+    };
+  }, []);
+
+  const clear = useCallback(() => {
+    portRef.current?.postMessage({ type: "clear" });
+    setEvents([]);
+  }, []);
+
+  return { url, events, connected, clear };
+}
+
+function useSettings(): [Settings, (patch: Partial<Settings>) => void] {
+  const [settings, setSettings] = useState<Settings>({ ...DEFAULT_SETTINGS });
+  useEffect(() => {
+    chrome.storage.local.get("settings").then((stored) => setSettings({ ...DEFAULT_SETTINGS, ...((stored.settings as Partial<Settings>) || {}) }));
+  }, []);
+  const update = useCallback((patch: Partial<Settings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      void chrome.storage.local.set({ settings: next });
+      return next;
+    });
+  }, []);
+  return [settings, update];
+}
+
+function App() {
+  const { url, events, connected, clear } = useCapture();
+  const [settings, updateSettings] = useSettings();
+  const [raw, setRaw] = useState(false);
+  const [tab, setTab] = useState<TabId>("summary");
+  const [focus, setFocus] = useState<Focus>(null);
+  const [staticResult, setStaticResult] = useState<StaticResult | null>(null);
+  const [staticBusy, setStaticBusy] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [exportNote, setExportNote] = useState("");
+  const busyRef = useRef(false);
+  const rerunRef = useRef(false);
+
+  // Redaction happens before anything is modelled, so every view and export shares it.
+  const viewEvents = useMemo(() => (raw ? events : redactEvents(events)), [events, raw]);
+  const model = useMemo(() => buildModel(viewEvents, url), [viewEvents, url]);
+  const issues = useMemo(() => runLint(model, { staticFindings: staticResult?.findings, now }), [model, staticResult, now]);
+  const counts = countIssues(issues);
+  const modelRef = useRef(model);
+  modelRef.current = model;
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const runStatic = useCallback(async () => {
+    if (tabId === undefined) return;
+    if (busyRef.current) {
+      rerunRef.current = true;
+      return;
+    }
+    busyRef.current = true;
+    setStaticBusy(true);
+    try {
+      setStaticResult(await runStaticAnalysis(tabId, modelRef.current));
+    } catch (err) {
+      setStaticResult({ findings: [], scripts: [], links: {}, ranAt: Date.now(), source: "fetch", error: String((err as Error)?.message ?? err) });
+    } finally {
+      busyRef.current = false;
+      setStaticBusy(false);
+      if (rerunRef.current) {
+        rerunRef.current = false;
+        void runStatic();
+      }
+    }
+  }, []);
+
+  // Re-run static analysis when a new page loads or new components appear.
+  const staticKey = model.detected ? `${url}|${model.loads.length}|${model.components.length}` : "";
+  useEffect(() => {
+    if (!staticKey) {
+      setStaticResult(null);
+      return;
+    }
+    const timer = setTimeout(() => void runStatic(), 1200);
+    return () => clearTimeout(timer);
+  }, [staticKey, runStatic]);
+
+  const go = useCallback((next: TabId, nextFocus: Focus = null) => {
+    setTab(next);
+    setFocus(nextFocus);
+  }, []);
+
+  const buildReportInput = async (): Promise<ReportInput> => {
+    const prettySources: Record<string, string> = {};
+    await Promise.all(
+      model.components.flatMap((c) =>
+        c.callbacks.map(async (cb) => {
+          prettySources[`${c.uid}:${cb.name}`] = await prettyPrint(cb.source);
+        }),
+      ),
+    );
+    const callSites: ReportInput["callSites"] = {};
+    for (const [uid, link] of Object.entries(staticResult?.links ?? {})) callSites[uid] = link.original;
+    return {
+      model,
+      issues,
+      findings: staticResult?.findings ?? [],
+      callSites,
+      prettySources,
+      redacted: !raw,
+      generatedAt: new Date().toISOString(),
+    };
+  };
+
+  const doExport = async (format: "md" | "json", action: "copy" | "download") => {
+    const input = await buildReportInput();
+    const text = format === "md" ? buildMarkdownReport(input) : JSON.stringify(buildJsonReport(input), null, 2);
+    let host = "page";
+    try {
+      host = new URL(model.pageUrl).hostname;
+    } catch {
+      /* keep default */
+    }
+    if (action === "copy") {
+      const ok = await copyText(text);
+      setExportNote(ok ? `${format === "md" ? "Markdown" : "JSON"} report copied` : "Copy failed — use Download instead");
+    } else {
+      downloadText(`paypal-integration-${host}.${format}`, text, format === "md" ? "text/markdown" : "application/json");
+      setExportNote("Report downloaded");
+    }
+    setTimeout(() => setExportNote(""), 2500);
+  };
+
+  // Hooks for the end-to-end tests (and handy from the console).
+  useEffect(() => {
+    (window as any).__ppi = {
+      model,
+      issues,
+      staticResult,
+      events,
+      markdown: async () => buildMarkdownReport(await buildReportInput()),
+      json: async () => buildJsonReport(await buildReportInput()),
+    };
+  });
+
+  const props: ViewProps = { model, issues, staticResult, staticBusy, raw, focus, go, runStatic };
+
+  if (tabId === undefined) {
+    return <div class="empty-state">Open this panel from Chrome DevTools.</div>;
+  }
+
+  return (
+    <div class="app">
+      <header class="topbar">
+        <nav class="tabs" role="tablist">
+          {TABS.map((t) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              class={tab === t.id ? "tab on" : "tab"}
+              onClick={() => go(t.id)}
+              data-testid={`tabbtn-${t.id}`}
+            >
+              {t.label}
+              {t.id === "components" && model.components.length > 0 && <span class="pill">{model.components.length}</span>}
+              {t.id === "sdk" && model.loads.length > 0 && <span class="pill">{model.loads.length}</span>}
+              {t.id === "code" && staticResult && <span class="pill">{staticResult.findings.filter((f) => !f.library).length}</span>}
+              {t.id === "issues" && issues.length > 0 && (
+                <span class={`pill ${counts.error ? "error" : counts.warning ? "warning" : "info"}`} data-testid="issue-pill">
+                  {issues.length}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+        <div class="tools">
+          {exportNote && <span class="muted">{exportNote}</span>}
+          <label class="filter" title="Show tokens, emails, names and addresses as captured. Off by default.">
+            <input type="checkbox" checked={raw} onChange={() => setRaw(!raw)} data-testid="raw-toggle" />
+            Show raw
+          </label>
+          <label class="filter" title="Also record request and response bodies of calls made inside PayPal callbacks, from now on. Card numbers and CVVs are always removed.">
+            <input
+              type="checkbox"
+              checked={settings.captureBodies}
+              onChange={() => updateSettings({ captureBodies: !settings.captureBodies })}
+              data-testid="bodies-toggle"
+            />
+            Capture bodies
+          </label>
+          <details class="menu">
+            <summary class="btn small" data-testid="export-menu">Export</summary>
+            <div class="menu-items">
+              <button type="button" onClick={() => doExport("md", "copy")} data-testid="copy-md">Copy Markdown report</button>
+              <button type="button" onClick={() => doExport("md", "download")}>Download Markdown</button>
+              <button type="button" onClick={() => doExport("json", "copy")} data-testid="copy-json">Copy JSON report</button>
+              <button type="button" onClick={() => doExport("json", "download")}>Download JSON</button>
+            </div>
+          </details>
+          <button class="btn small" type="button" onClick={clear} title="Discard everything captured for this page">
+            Clear
+          </button>
+        </div>
+      </header>
+
+      {!raw || !model.detected ? null : <div class="banner">Raw values are shown. Exports made now are not redacted.</div>}
+
+      <main class="content">
+        {!model.detected && events.length === 0 ? (
+          <div class="empty-state" data-testid="empty-state">
+            <h2>Nothing captured for this tab yet</h2>
+            <p>
+              The inspector only runs on sites you switch it on for. Click the extension's toolbar icon, turn on <strong>Enable on this site</strong>
+              , and the tab reloads with the inspector running.
+            </p>
+            <p class="muted">{connected ? "Connected — waiting for the page to load a PayPal SDK." : "Connecting to the extension…"}</p>
+          </div>
+        ) : (
+          <>
+            {tab === "summary" && <SummaryTab {...props} />}
+            {tab === "sdk" && <SdkLoadTab {...props} />}
+            {tab === "components" && <ComponentsTab {...props} />}
+            {tab === "timeline" && <TimelineTab {...props} />}
+            {tab === "code" && <CodeTab {...props} />}
+            {tab === "issues" && <IssuesTab {...props} />}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+render(<App />, document.getElementById("app")!);
