@@ -87,7 +87,11 @@ async function init(): Promise<void> {
   }
   const tabId = tab.id;
   siteEl.textContent = site;
+  // The switch stays disabled until the real state is shown: a click before that would act on
+  // the wrong state (and could switch an enabled site off).
+  checkbox.disabled = true;
   renderState(await send<TabState>({ type: "get-state", tabId }));
+  checkbox.disabled = false;
 
   checkbox.addEventListener("change", async () => {
     checkbox.disabled = true;

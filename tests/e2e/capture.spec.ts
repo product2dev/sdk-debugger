@@ -88,8 +88,15 @@ test("v5 Buttons with server-side create and capture", async () => {
   expect((approve.args[0] as any).facilitatorAccessToken).toMatch(/^\[redacted \d+ chars\]$/);
 
   // Static analysis, source map, and the runtime ↔ static link
-  const findings = data.staticResult!.findings;
+  // One finding for the code that creates the buttons; the rest are the functions that made the
+  // callbacks' API requests (postJson, createOrderOnServer, captureOrderOnServer).
+  const all = data.staticResult!.findings;
+  const findings = all.filter((f) => f.runtimeComponentUids?.length);
   expect(findings).toHaveLength(1);
+  const requestCode = all.filter((f) => f.requestCallbacks?.length);
+  expect(requestCode).toHaveLength(3);
+  expect(requestCode.map((f) => f.original!.snippet!.lines[0]).sort()).toEqual(["async function captureOrderOnServer(data) {", "async function createOrderOnServer() {", "async function postJson(url, body) {"]);
+  expect(requestCode.find((f) => f.code.includes("fetch("))!.requestCallbacks!.sort()).toEqual(["createOrder", "onApprove"]);
   expect(findings[0].kinds).toEqual(expect.arrayContaining(["call:Buttons", "prop:createOrder", "prop:onApprove"]));
   expect(findings[0].original!.source).toBe("src/v5-server/app.js");
   expect(findings[0].original!.snippet!.lines.join("\n")).toContain("function initPayPalCheckout()");
@@ -122,13 +129,13 @@ test("v5 Buttons with server-side create and capture", async () => {
 
   // Jump from the component to its code, which shows the original source
   await panel.getByTestId("to-code").click();
-  await expect(panel.getByTestId("finding-card")).toHaveCount(1);
+  await expect(panel.getByTestId("finding-card")).toHaveCount(4);
   // The code that was seen creating the component leads the tab, with the callbacks it passed.
   await expect(panel.getByTestId("group-ran")).toBeVisible();
   await expect(panel.getByTestId("finding-card").getByTestId("to-component")).toHaveCount(1);
   await expect(panel.getByTestId("finding-card").getByTestId("code-callbacks")).toHaveCount(1);
   // Callbacks are marked in the code, and hovering a name shows the value recorded at runtime.
-  const code = panel.getByTestId("finding-card").getByTestId("finding-code");
+  const code = panel.getByTestId("finding-card").first().getByTestId("finding-code");
   await expect(code.getByTestId("callback-legend")).toContainText("createOrder");
   await expect(code.getByTestId("callback-band").first()).toBeAttached();
   await code.locator(".ann-callback", { hasText: "createOrder" }).first().hover();
@@ -141,8 +148,8 @@ test("v5 Buttons with server-side create and capture", async () => {
   await expect(code.getByTestId("flash-band")).toHaveAttribute("data-line", "4");
   await panel.getByTestId("match-chip").filter({ hasText: ".Buttons()" }).click();
   await expect(code.getByTestId("flash-band")).toHaveAttribute("data-line", "1");
-  await expect(panel.getByTestId("finding-original")).toContainText("src/v5-server/app.js:35");
-  await expect(panel.getByTestId("finding-code")).toContainText("createOrder: createOrderOnServer");
+  await expect(panel.getByTestId("finding-original").first()).toContainText("src/v5-server/app.js:35");
+  await expect(panel.getByTestId("finding-code").first()).toContainText("createOrder: createOrderOnServer");
   await expect(panel.getByTestId("to-component")).toContainText("Buttons #1");
 });
 

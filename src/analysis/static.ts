@@ -60,9 +60,13 @@ export interface StaticFinding {
   pretty?: string;
   original?: OriginalLocation;
   runtimeComponentUids?: string[];
+  /** Callbacks (e.g. `createOrder`) during which this code was seen making an API request. */
+  requestCallbacks?: string[];
 }
 
 export interface AnalyzeOptions {
+  /** Label for a finding made from a runtime position. */
+  label?: string;
   /** Longest piece of (minified) code to extract as one finding. */
   maxExtract?: number;
   maxFindingsPerScript?: number;
@@ -483,6 +487,7 @@ export function extractAtPosition(
   options: AnalyzeOptions = {},
 ): StaticFinding | undefined {
   const maxExtract = options.maxExtract ?? 6000;
+  const label = options.label ?? "SDK call seen at runtime";
   const { content } = source;
   const lineOffset = (source.lineOffset ?? 1) - 1;
   const localLine = pos.line - lineOffset;
@@ -523,7 +528,7 @@ export function extractAtPosition(
   if (chain.length < 2) return undefined;
 
   const extraction = chooseExtraction(
-    { kind: "runtime:call-site", label: "SDK call seen at runtime", node: chain[chain.length - 1], ancestors: chain.slice(0, -1) },
+    { kind: "runtime:call-site", label, node: chain[chain.length - 1], ancestors: chain.slice(0, -1) },
     content.length,
     maxExtract,
   );
@@ -537,7 +542,7 @@ export function extractAtPosition(
     start: locate(extraction.start),
     end: locate(extraction.end),
     enclosing: extraction.enclosing,
-    matches: [{ kind: "runtime:call-site", label: "SDK call seen at runtime", line: pos.line, col: pos.col }],
+    matches: [{ kind: "runtime:call-site", label, line: pos.line, col: pos.col }],
     kinds: ["runtime:call-site"],
     relevance: "integration",
     code,

@@ -61,6 +61,13 @@ Once a buyer clicks a PayPal button, the Timeline tab groups what follows into a
 
 - the page's callbacks (`onClick`, `createOrder`, shipping callbacks, `onApprove` / `onCancel` /
   `onError`) with their requests, durations and errors, and the order ID that `createOrder` returned;
+- **Inside createOrder** (and inside `onApprove`): every API call made while the callback ran,
+  including calls made by the functions it calls, in order, with status and timing; the chain of
+  functions that led to each call (`createOrderOnServer → postJson`), linked to their code; what
+  the callback returned to the SDK; and the problems that can be read off those facts — a missing
+  or non-string return value, a failed request the callback did not turn into an error, a direct
+  browser call to PayPal's REST API, a slow callback. With **Capture bodies** on, PayPal's error
+  name, issue and `debug_id` are pulled out of the response;
 - when PayPal's window opened and closed, and whether it was a popup or the in-page overlay the SDK
   falls back to. PayPal's button iframe opens the popup itself, so this is read from the overlay
   element the SDK adds to the page while the window is open;

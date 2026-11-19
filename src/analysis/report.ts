@@ -6,6 +6,7 @@ import { isMarker } from "../shared/serialize";
 import { formatFrame } from "../shared/stack";
 import { countIssues } from "./lint";
 import { renders, sdkLoader, type Model } from "./model";
+import { traceInvocation } from "./callback-trace";
 import type { StaticFinding } from "./static";
 import type { OriginalLocation } from "./sourcemap";
 
@@ -165,6 +166,14 @@ export function buildMarkdownReport(input: ReportInput): string {
       add(`### Attempt ${a.id} — ${a.outcome.replace(/-/g, " ")} (${a.componentLabel})`, "");
       if (a.furthest) add(a.furthest, "");
       add(`- **Order ID:** ${a.orderId ? `\`${a.orderId}\`` : "none returned"}`);
+      const component = model.components.find((c) => c.uid === a.componentUid);
+      if (a.create && component) {
+        const trace = traceInvocation(component, a.create, model.pageUrl);
+        for (const r of trace.requests) {
+          add(`- **API call inside ${trace.name}:** \`${r.call.method} ${r.host}${r.path}\` → ${r.call.error ? "failed" : (r.call.status ?? "pending")}${r.call.durationMs !== undefined ? ` in ${r.call.durationMs} ms` : ""}${r.chain.length ? ` (made by ${r.chain.join(" → ")})` : ""}`);
+        }
+        for (const c of trace.checks) add(`- **${c.level}:** ${c.message}`);
+      }
       if (a.create) add(`- **${a.create.name}:** ${a.create.outcome ?? "still running"}${a.create.durationMs !== undefined ? ` in ${a.create.durationMs} ms` : ""}${a.create.error ? ` — ${a.create.error.message}` : ""}`);
       if (a.window) add(`- **PayPal window:** opened${a.window.context ? ` as ${a.window.context}` : ""}${a.window.closeT !== undefined ? `, closed after ${Math.round(a.window.closeT - a.window.openT)} ms` : ", still open"}`);
       const pages = a.pages.filter((p) => p.phase === "navigated");

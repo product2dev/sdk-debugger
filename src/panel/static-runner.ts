@@ -28,7 +28,16 @@ export interface ComponentLink {
   frames: (OriginalLocation | null)[];
 }
 
+export interface RequestCode {
+  /** Code of the functions on the way to the request, innermost first. */
+  findingIds: string[];
+  /** Original (source-mapped) location of each page frame of the request's stack. */
+  frames: (OriginalLocation | null)[];
+}
+
 export interface StaticResult {
+  /** Keyed by `<frameId>:<requestId>`: where in the page's code each callback request was made. */
+  requestCode: Record<string, RequestCode>;
   findings: StaticFinding[];
   scripts: ScriptReport[];
   links: Record<string, ComponentLink>;
@@ -182,7 +191,7 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
   // When no pattern-based finding covers a component's call site (the SDK was called through an
   // alias, say), extract the function around the first stack frame in the page's own code.
   const isVendor = (url: string) => detectors.some((d) => d.vendorScriptPatterns.some((re) => re.test(url)));
-  const extractCallSite = async (stack: Frame[], detectorId: string): Promise<StaticFinding | undefined> => {
+  const extractCallSite = async (stack: Frame[], detectorId: string, label?: string): Promise<StaticFinding | undefined> => {
     const detector = detectors.find((d) => d.id === detectorId) ?? detectors[0];
     for (const frame of stack) {
       if (isVendor(frame.url)) continue;
@@ -200,7 +209,7 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
       if (!source) continue;
       let found: StaticFinding | undefined;
       try {
-        found = extractAtPosition(source, { line: frame.line, col: frame.col }, detector);
+        found = extractAtPosition(source, { line: frame.line, col: frame.col }, detector, { label });
       } catch {
         found = undefined;
       }
@@ -227,6 +236,27 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
     links[component.uid] = link;
   }
 
+  // Requests made inside callbacks: the functions on the way to each one (createOrder → helper → fetch).
+  const requestCode: Record<string, RequestCode> = {};
+  let requestBudget = 40;
+  for (const component of model.components) {
+    for (const inv of component.invocations) {
+      const callback = inv.name.split(".").pop()!;
+      for (const call of inv.network) {
+        if (!call.stack?.length || requestBudget-- <= 0) continue;
+        const frames = call.stack.filter((f) => !isVendor(f.url)).slice(0, 4);
+        const findingIds: string[] = [];
+        for (const frame of frames) {
+          const finding = findingForFrames(findings, [frame]) ?? (await extractCallSite([frame], component.detector, `request made during ${callback}`));
+          if (!finding) continue;
+          if (!findingIds.includes(finding.id)) findingIds.push(finding.id);
+          if (!(finding.requestCallbacks ??= []).includes(callback)) finding.requestCallbacks.push(callback);
+        }
+        requestCode[`${component.frameId}:${call.requestId}`] = { findingIds, frames: frames.map((f) => store.resolveFrame(f)) };
+      }
+    }
+  }
+
   // Original locations for findings.
   for (const finding of findings) {
     const original = store.originalRange(finding.scriptUrl, finding.start, finding.end);
@@ -247,6 +277,7 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
 
   store.destroy();
   return {
+    requestCode,
     findings,
     scripts,
     links,

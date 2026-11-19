@@ -91,6 +91,9 @@ export async function openInspected(h: Harness, fixture: string): Promise<{ page
   const popup = await h.context.newPage();
   await popup.goto(`chrome-extension://${h.extensionId}/popup.html?tabId=${tabId}`);
   const toggle = popup.locator("#enabled");
+  // Wait until the popup has loaded and shown this tab's state: reading the switch earlier can see
+  // "off" for a site that is on, and the click would then switch it off.
+  await expect(popup.locator("#note")).not.toBeEmpty();
   if (!(await toggle.isChecked())) {
     const reloaded = page.waitForEvent("load");
     await popup.locator("#toggle-row").click();
@@ -127,15 +130,25 @@ export async function panelData(panel: Page): Promise<PanelData | null> {
 /** Waits until the panel's model satisfies `predicate`, then returns everything it holds. */
 export async function waitForPanel(panel: Page, predicate: (data: PanelData) => boolean, message = "panel state"): Promise<PanelData> {
   let last: PanelData | null = null;
-  await expect
-    .poll(
-      async () => {
-        last = await panelData(panel);
-        return last !== null && predicate(last);
-      },
-      { message, timeout: 15_000 },
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await panelData(panel);
+          return last !== null && predicate(last);
+        },
+        { message, timeout: 15_000 },
+      )
+      .toBe(true);
+  } catch (err) {
+    // Say what the panel did have, so a timeout can be diagnosed from the log.
+    const d = last as PanelData | null;
+    console.log(
+      `waitForPanel timed out (${message}):`,
+      JSON.stringify(d && { pageUrl: d.model.pageUrl, events: d.model.eventCount, loads: d.model.loads.length, components: d.model.components.map((c) => `${c.api}:${c.invocations.length}`), static: d.staticResult ? { findings: d.staticResult.findings.length, error: d.staticResult.error } : null }),
+    );
+    throw err;
+  }
   return last!;
 }
 

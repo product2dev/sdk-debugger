@@ -6,6 +6,7 @@ import { countIssues } from "../analysis/lint";
 import { renders, sdkLoader, type AttemptOutcome, type CheckoutAttempt, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
 import type { StaticFinding } from "../analysis/static";
 import { annotateCode, knownCallsFor } from "../analysis/annotate";
+import { requestKey, traceInvocation, type CallbackTrace } from "../analysis/callback-trace";
 import { displayClientId } from "../analysis/report";
 import { getPath, isMarker, isPlainSerialized } from "../shared/serialize";
 import { formatFrame } from "../shared/stack";
@@ -591,6 +592,134 @@ const KIND_LABEL: Record<TimelineItem["kind"], string> = {
   note: "Note",
 };
 
+/** What a callback did when it ran: the API calls made inside it, what came back, what it returned. */
+function CallbackTraceView({ trace, props, open }: { trace: CallbackTrace; props: ViewProps; open?: boolean }) {
+  const { staticResult, go } = props;
+  const inv = trace.invocation;
+  const threw = inv.outcome === "threw" || inv.outcome === "rejected";
+  const problems = trace.checks.filter((c) => c.level !== "info").length;
+  return (
+    <Section
+      testId="callback-trace"
+      open={open}
+      title={<>Inside <span class="mono">{trace.name}</span></>}
+      count={trace.requests.length}
+      right={problems > 0 ? <Badge kind="error">{problems} problem{problems === 1 ? "" : "s"}</Badge> : undefined}
+    >
+      {trace.checks.length > 0 && (
+        <div class="code-issues" data-testid="trace-checks">
+          {trace.checks.map((c) => (
+            <div class="code-issue">
+              <Badge kind={c.level}>{SEVERITY_LABEL[c.level]}</Badge> <span>{c.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div class="kv">
+        <span class="muted">{threw ? "Failed with" : "Returned to the SDK"}</span>
+        <span data-testid="trace-returned">
+          {threw ? (
+            <span class="bad">{inv.error?.name}: {inv.error?.message}</span>
+          ) : inv.outcome === undefined ? (
+            <span class="muted">still running</span>
+          ) : (
+            <ValueTree value={inv.value ?? { $t: "undefined" }} openDepth={1} />
+          )}
+          {inv.durationMs !== undefined && <span class="muted"> after {ms(inv.durationMs)}</span>}
+        </span>
+      </div>
+      {inv.actionCalls.map((a) => (
+        <div>
+          <Badge kind="warning">actions.{a.path}()</Badge> <span class="muted">called in the browser with</span>
+          {a.args.map((arg) => (
+            <ValueTree value={arg} openDepth={2} />
+          ))}
+        </div>
+      ))}
+      {trace.requests.length === 0 ? (
+        <p class="hint">No API request was seen while {trace.name} ran.</p>
+      ) : (
+        <table class="grid compact" data-testid="trace-requests">
+          <thead>
+            <tr>
+              <th class="num">+ms</th>
+              <th>API call</th>
+              <th>Status</th>
+              <th class="num">Took</th>
+              <th>Made by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {trace.requests.map((r) => {
+              const code = staticResult?.requestCode[requestKey(trace.frameId, r.call.requestId)];
+              const findings = (code?.findingIds ?? []).map((id) => staticResult!.findings.find((f) => f.id === id)).filter(Boolean) as StaticFinding[];
+              const original = code?.frames.find(Boolean);
+              // With a source map, the functions' real names replace the minified ones.
+              const realNames = findings.map((f) => /(?:function\s+|^\s*(?:async\s+)?)([A-Za-z_$][\w$]*)\s*\(/.exec(f.original?.snippet?.lines[0] ?? "")?.[1]);
+              const chain = findings.length > 0 && realNames.every(Boolean) ? (realNames as string[]).reverse() : r.chain;
+              return (
+                <>
+                  <tr class={r.failed ? "error" : ""} data-testid="trace-request">
+                    <td class="num mono">{r.offsetMs}</td>
+                    <td class="mono wrap">
+                      {r.call.method} {r.host && <span class="muted">{r.host}</span>}
+                      {r.path}
+                    </td>
+                    <td class={r.failed ? "bad" : ""}>{r.call.error ? "failed" : (r.call.status ?? "pending")}</td>
+                    <td class="num mono">{ms(r.call.durationMs)}</td>
+                    <td data-testid="trace-chain">
+                      <span class="mono">{chain.length ? chain.join(" → ") : <span class="muted">unknown</span>}</span>
+                      {original && (
+                        <div class="mono wrap original">
+                          ↳ {original.source}:{original.line}
+                        </div>
+                      )}
+                      {r.call.attribution !== "sync" && <div class="muted">started while {trace.name} was waiting (likely, not certain)</div>}
+                    </td>
+                  </tr>
+                  {(r.apiError || r.call.requestBody || r.call.responseBody || findings.length > 0) && (
+                    <tr>
+                      <td />
+                      <td colSpan={4}>
+                        {r.apiError && (
+                          <div class="alert error" data-testid="api-error">
+                            PayPal API error: <span class="mono">{[r.apiError.name, ...r.apiError.issues].filter(Boolean).join(" · ")}</span>
+                            {r.apiError.message && <div>{r.apiError.message}</div>}
+                            {r.apiError.debugId && (
+                              <div>
+                                debug_id <span class="mono">{r.apiError.debugId}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {findings.length > 0 && (
+                          <div>
+                            <span class="muted">Code that made this call: </span>
+                            {findings.map((f) => (
+                              <a class="chip" onClick={() => go("code", { type: "finding", id: f.id })} data-testid="trace-code-link">
+                                {f.original ? `${shortScript(f.original.source)}:${f.original.line}` : `${shortScript(f.scriptUrl)}:${f.start.line}:${f.start.col}`} →
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                        {r.call.requestBody && <CodeBlock code={"// request body\n" + r.call.requestBody} lang="text" />}
+                        {r.call.responseBody && <CodeBlock code={"// response body\n" + r.call.responseBody} lang="text" />}
+                      </td>
+                    </tr>
+                  )}
+                </>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {trace.requests.length > 0 && !trace.bodiesCaptured && (
+        <p class="hint">Turn on "Capture bodies" (top right) and repeat the checkout to see what was sent and returned, including PayPal's error name and debug_id.</p>
+      )}
+    </Section>
+  );
+}
+
 const OUTCOME: Record<AttemptOutcome, { label: string; kind: string }> = {
   approved: { label: "Approved", kind: "ok" },
   "approved-then-error": { label: "Approved, then error", kind: "error" },
@@ -648,7 +777,8 @@ function attemptSteps(a: CheckoutAttempt): AttemptStep[] {
 }
 
 /** Each run through checkout, from click to outcome, with how far the buyer got. */
-function CheckoutAttempts({ model, go }: { model: Model; go: ViewProps["go"] }) {
+function CheckoutAttempts({ props }: { props: ViewProps }) {
+  const { model, go } = props;
   if (model.attempts.length === 0) return null;
   return (
     <div data-testid="attempts">
@@ -686,6 +816,17 @@ function CheckoutAttempts({ model, go }: { model: Model; go: ViewProps["go"] }) 
                 ))}
               </tbody>
             </table>
+            {(() => {
+              const component = model.components.find((c) => c.uid === a.componentUid);
+              if (!component) return null;
+              const approve = a.terminals.find((t) => t.name.endsWith("onApprove"));
+              return (
+                <>
+                  {a.create && <CallbackTraceView trace={traceInvocation(component, a.create, model.pageUrl)} props={props} open />}
+                  {approve && <CallbackTraceView trace={traceInvocation(component, approve, model.pageUrl)} props={props} open={false} />}
+                </>
+              );
+            })()}
             {a.window && a.pages.length === 0 && (
               <p class="hint" data-testid="follow-hint">
                 To see which PayPal page the buyer reached, turn on "Follow the PayPal window" in the extension's toolbar popup, then try again.
@@ -742,7 +883,8 @@ function LoadTiming({ model }: { model: Model }) {
   );
 }
 
-export function TimelineTab({ model, go }: ViewProps) {
+export function TimelineTab(props: ViewProps) {
+  const { model, go } = props;
   const groups = useMemo(() => Array.from(new Set(model.timeline.map((t) => KIND_LABEL[t.kind]))), [model.timeline]);
   const [hidden, setHidden] = useState<string[]>([]);
   const items = model.timeline.filter((t) => !hidden.includes(KIND_LABEL[t.kind]));
@@ -756,7 +898,7 @@ export function TimelineTab({ model, go }: ViewProps) {
   return (
     <div class="tab-body" data-testid="tab-timeline">
       <LoadTiming model={model} />
-      <CheckoutAttempts model={model} go={go} />
+      <CheckoutAttempts props={props} />
       <h2 class="group-title">All events</h2>
       <div class="filters">
         {groups.map((g) => (
@@ -931,6 +1073,9 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
             ran as {c.label} →
           </a>
         ))}
+        {(finding.requestCallbacks ?? []).map((name) => (
+          <span class="chip" data-testid="request-chip">makes a request during {name}</span>
+        ))}
       </div>
       <CodeIssues issues={issuesFor(issues, finding.id, finding.runtimeComponentUids ?? [])} go={go} />
       <div class="chips">
@@ -1000,9 +1145,9 @@ export function CodeTab(props: ViewProps) {
   }
   const { model } = props;
   const all = staticResult.findings;
-  const ranAt = (f: StaticFinding) => (f.runtimeComponentUids?.length ?? 0) > 0;
+  const ranAt = (f: StaticFinding) => (f.runtimeComponentUids?.length ?? 0) > 0 || (f.requestCallbacks?.length ?? 0) > 0;
   // The page's own code that was seen calling the SDK: certain, so it leads.
-  const ran = all.filter((f) => ranAt(f) && !f.library);
+  const ran = all.filter((f) => ranAt(f) && !f.library).sort((a, b) => (b.runtimeComponentUids?.length ? 1 : 0) - (a.runtimeComponentUids?.length ? 1 : 0));
   const other = all.filter((f) => !ranAt(f) && !f.library && f.relevance !== "weak");
   const library = all.filter((f) => f.library);
   const weak = all.filter((f) => !ranAt(f) && !f.library && f.relevance === "weak");

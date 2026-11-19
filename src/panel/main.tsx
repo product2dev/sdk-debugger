@@ -135,7 +135,7 @@ function App() {
     try {
       setStaticResult(await runStaticAnalysis(tabId, modelRef.current));
     } catch (err) {
-      setStaticResult({ findings: [], scripts: [], links: {}, ranAt: Date.now(), source: "fetch", error: String((err as Error)?.message ?? err) });
+      setStaticResult({ requestCode: {}, findings: [], scripts: [], links: {}, ranAt: Date.now(), source: "fetch", error: String((err as Error)?.message ?? err) });
     } finally {
       busyRef.current = false;
       setStaticBusy(false);
@@ -237,7 +237,7 @@ function App() {
               {t.label}
               {t.id === "components" && model.components.length > 0 && <span class="pill">{model.components.length}</span>}
               {t.id === "sdk" && model.loads.length > 0 && <span class="pill">{model.loads.length}</span>}
-              {t.id === "code" && staticResult && <span class="pill">{staticResult.findings.filter((f) => !f.library && (f.relevance !== "weak" || f.runtimeComponentUids?.length)).length}</span>}
+              {t.id === "code" && staticResult && <span class="pill">{staticResult.findings.filter((f) => !f.library && (f.relevance !== "weak" || f.runtimeComponentUids?.length || f.requestCallbacks?.length)).length}</span>}
               {t.id === "issues" && issues.length > 0 && (
                 <span class={`pill ${counts.error ? "error" : counts.warning ? "warning" : "info"}`} data-testid="issue-pill">
                   {issues.length}

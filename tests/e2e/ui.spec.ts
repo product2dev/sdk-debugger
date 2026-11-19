@@ -135,6 +135,9 @@ test("request and response bodies are captured only when switched on", async () 
   const panel = await openPanel(h, tabId);
   await expect(panel.getByTestId("bodies-toggle")).not.toBeChecked();
   await panel.getByTestId("bodies-toggle").check();
+  // The setting is saved asynchronously: reloading before it is stored lets the first request of
+  // the checkout run with bodies still off.
+  await expect.poll(() => panel.evaluate(async () => ((await chrome.storage.local.get("settings")).settings as any)?.captureBodies)).toBe(true);
   await page.bringToFront();
   await page.reload();
   await scenarios["v5-server"](page);
@@ -274,6 +277,24 @@ test("checkout attempts: the window, the outcome, and (opted in) the PayPal page
   await expect(cards.nth(1)).toContainText("PayPal window opened");
   await expect(cards.nth(1).getByTestId("follow-hint")).toBeVisible();
   await expect(cards.nth(1)).toContainText("POST /api/orders");
+
+  // Inside createOrder: the API call it made, the functions on the way to it, and what it returned.
+  await waitForPanel(panel, (d) => d.staticResult !== null && Object.keys(d.staticResult.requestCode).length >= 2);
+  const trace = cards.nth(1).getByTestId("callback-trace").first();
+  await expect(trace).toContainText("Inside createOrder");
+  const request = trace.getByTestId("trace-request");
+  await expect(request).toHaveCount(1);
+  await expect(request).toContainText("POST /api/orders");
+  await expect(request).toContainText("201");
+  // Two functions deep (createOrderOnServer → postJson), located in the original source.
+  await expect(request.getByTestId("trace-chain").locator(".mono").first()).toHaveText("createOrderOnServer → postJson");
+  await expect(request.getByTestId("trace-chain")).toContainText("src/v5-server/app.js:12");
+  await expect(trace.getByTestId("trace-returned")).toContainText("FIXTURE-ORDER-");
+  await expect(trace.getByTestId("trace-checks")).toHaveCount(0);
+  // The code of the function that made the call is one click away.
+  await trace.getByTestId("trace-code-link").first().click();
+  await expect(panel.locator(".card.focused").getByTestId("request-chip").first()).toContainText("makes a request during createOrder");
+  await expect(panel.locator(".card.focused").getByTestId("finding-code")).toContainText("fetch");
 });
 
 test("SDK use inside a same-site iframe is captured", async () => {

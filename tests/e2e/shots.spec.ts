@@ -22,7 +22,7 @@ test("screenshots", async () => {
   if (await button.count()) await button.click();
   await page.waitForTimeout(800);
   const panel = await openPanel(h, tabId);
-  await panel.setViewportSize({ width: 1100, height: 900 });
+  await panel.setViewportSize({ width: 1100, height: Number(process.env.SHOT_HEIGHT) || 900 });
   await waitForPanel(panel, (d) => d.model.detected && d.staticResult !== null);
   for (const tab of ["summary", "sdk", "components", "timeline", "code", "issues"]) {
     await panel.getByTestId(`tabbtn-${tab}`).click();
