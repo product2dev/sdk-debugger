@@ -77,7 +77,18 @@ test("real v5 SDK: Buttons are captured and still render", async () => {
   expect(create.network.map((n) => `${n.method} ${new URL(n.url).pathname} ${n.status}`)).toEqual(["POST /api/orders 201"]);
   await expect(page.locator("#status")).toContainText("order created: FIXTURE-ORDER");
   console.log("real v5 click: createOrder →", create.outcome, create.value, "| args:", JSON.stringify(create.args[0]));
+  // The real SDK's overlay tells the inspector that PayPal's window is open, and the (granted)
+  // paypal.com permission gives the page the popup is on.
+  const open = await waitForPanel(panel, (d) => d.model.checkoutWindows.length === 1 && d.model.paypalPages.some((p) => p.phase === "navigated"));
+  expect(open.model.checkoutWindows[0].closeT).toBeUndefined();
   await (await popup)?.close().catch(() => undefined);
+  const closed = await waitForPanel(panel, (d) => d.model.checkoutWindows[0]?.closeT !== undefined && d.model.attempts[0]?.terminals.length > 0);
+  const attempt = closed.model.attempts[0];
+  console.log("real v5 attempt:", attempt.outcome, "| window:", closed.model.checkoutWindows[0].context, "| pages:", attempt.pages.map((p) => `${p.phase}:${p.path ?? ""}${p.errorCode ? `(${p.errorCode})` : ""}`).join(" "), "| terminals:", attempt.terminals.map((t) => t.name).join(","), "|", attempt.furthest);
+  expect(closed.model.checkoutWindows[0].context).toBe("popup");
+  expect(attempt.orderId).toMatch(/^FIXTURE-ORDER-\d+$/);
+  expect(attempt.pages.length).toBeGreaterThan(0);
+  expect(JSON.stringify(attempt.pages)).not.toMatch(/atomic-event-state|token=/);
 
   // The sandbox iframe PayPal rendered is picked up as evidence of the environment.
   const withEvidence = await waitForPanel(panel, (d) => d.model.envEvidence.length > 0);

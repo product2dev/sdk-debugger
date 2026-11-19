@@ -1,5 +1,6 @@
 import type { RuntimeMessage, TabState } from "../shared/events";
 import { originPattern, siteKey } from "../shared/site";
+import { PAYPAL_WINDOW_ORIGINS } from "../shared/paypal-url";
 
 /**
  * Toolbar popup: per-site enable toggle and a quick status. Enabling asks Chrome for access to
@@ -13,6 +14,7 @@ const noteEl = $("note");
 const statusEl = $("status");
 const detectedEl = $("detected");
 const countsEl = $("counts");
+const follow = $<HTMLInputElement>("follow");
 
 function send<T>(message: RuntimeMessage): Promise<T> {
   return chrome.runtime.sendMessage(message) as Promise<T>;
@@ -27,6 +29,7 @@ async function currentTab(): Promise<chrome.tabs.Tab | undefined> {
 }
 
 function renderState(state: TabState): void {
+  if (!follow.disabled) follow.checked = state.followsPayPal;
   checkbox.checked = state.enabled && state.hasPermission;
   statusEl.hidden = !checkbox.checked;
   if (!checkbox.checked) {
@@ -58,7 +61,22 @@ function renderState(state: TabState): void {
   }
 }
 
+// Independent of the per-site switch: it only decides whether Chrome tells the extension the URL
+// of PayPal's checkout window.
+follow.addEventListener("change", async () => {
+  follow.disabled = true;
+  try {
+    if (follow.checked) follow.checked = await chrome.permissions.request({ origins: PAYPAL_WINDOW_ORIGINS });
+    else await chrome.permissions.remove({ origins: PAYPAL_WINDOW_ORIGINS });
+  } catch {
+    follow.checked = await chrome.permissions.contains({ origins: PAYPAL_WINDOW_ORIGINS }).catch(() => false);
+  } finally {
+    follow.disabled = false;
+  }
+});
+
 async function init(): Promise<void> {
+  follow.checked = await chrome.permissions.contains({ origins: PAYPAL_WINDOW_ORIGINS }).catch(() => false);
   const tab = await currentTab();
   const site = tab?.url ? siteKey(tab.url) : null;
   if (!tab?.id || !site) {

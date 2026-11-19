@@ -43,10 +43,10 @@ tab, because it has to be in place before the page's own scripts run.
 
 | Tab | Contents |
 |---|---|
-| **Summary** | SDK generation and version, what loaded the SDK (the page's HTML, its own script, react-paypal-js / paypal-js, or the Braintree Web SDK — see below), environment (sandbox / production, with the reason), client ID (masked), components loaded and in use, funding sources enabled or disabled, issue counts, and a plain-English paragraph describing the integration. |
+| **Summary** | SDK generation and version, what loaded the SDK (the page's HTML, its own script, react-paypal-js / paypal-js, or the Braintree Web SDK — see below), environment (sandbox / production, with the reason), client ID, components loaded and in use, funding sources enabled or disabled, issue counts, and a plain-English paragraph describing the integration. |
 | **SDK Load** | One section per SDK script: every query parameter and `data-*` attribute with its value and what it means, defaults that apply because a parameter is absent, how the script was inserted, and which global it uses. |
 | **Components** | One card per `Buttons` / `CardFields` / `Messages` / `Marks` / `HostedFields` call and per v6 instance or session: the config and style, each callback's source (pretty-printed and highlighted), the call site in the bundle (and in the original source when a source map is available), the render target and whether it existed and was visible, every time a callback ran with its arguments, result, duration, any `actions.order.*` calls, and the network requests it made. |
-| **Timeline** | Everything in order, timed from the moment the page started loading: SDK load, component creation, render, callbacks, requests, errors. A table at the top shows, for each SDK script, how long after page load its tag was reached, its download started and ended, and it finished running. Filter by type. |
+| **Timeline** | Everything in order, timed from the moment the page started loading: SDK load, component creation, render, callbacks, requests, errors. **Checkout attempts** lists each click on a PayPal button from click to outcome (see below). A table at the top shows, for each SDK script, how long after page load its tag was reached, its download started and ended, and it finished running. Filter by type. |
 | **Code** | The merchant's own code that uses the SDK, pretty-printed, with the original source when a source map is reachable. It leads with **Where this page calls the SDK**: the functions seen creating components at runtime (located from the call stack, so aliased or renamed calls are found too), each with the issues that apply to it and the callbacks it passed. Below that is other PayPal code found by parsing the scripts but not seen running. PayPal's own scripts are never shown. Matches on generic names only (`clientId`, `.loadScript()`…) with no mention of PayPal nearby are hidden behind a "low-confidence matches" toggle. |
 | **Issues** | Integration checks, each with severity, confidence, the evidence that triggered it, and a link to the relevant PayPal docs. |
 
@@ -55,7 +55,22 @@ default) also records request and response bodies of calls made inside PayPal ca
 **Export** copies or downloads a Markdown or JSON report of everything; **Clear** discards what was
 captured for the page.
 
-### Checks
+### Checkout attempts
+
+Once a buyer clicks a PayPal button, the Timeline tab groups what follows into an attempt:
+
+- the page's callbacks (`onClick`, `createOrder`, shipping callbacks, `onApprove` / `onCancel` /
+  `onError`) with their requests, durations and errors, and the order ID that `createOrder` returned;
+- when PayPal's window opened and closed, and whether it was a popup or the in-page overlay the SDK
+  falls back to. PayPal's button iframe opens the popup itself, so this is read from the overlay
+  element the SDK adds to the page while the window is open;
+- the outcome: approved, cancelled, error, order creation failed, stopped by the page's `onClick`,
+  window closed with no callback, or still in progress;
+- how far the buyer got. A shipping callback means they logged in and reached the review step.
+  With "Follow the PayPal window" on, the last PayPal page they were on is named
+  (for example `/checkoutweb/genericError (error code DEFAULT)`).
+
+## Checks
 
 | Rule | Flags |
 |---|---|
@@ -121,8 +136,15 @@ The merchant's checkout must behave identically, so:
   settings (PayPal's card fields are in PayPal's iframes anyway, which the inspector does not
   touch).
 - In the panel and in exports, client tokens, ID tokens, access tokens, emails, names, addresses and
-  payer IDs are redacted, and client IDs are partially masked, unless **Show raw** is on. An export
+  payer IDs are redacted unless **Show raw** is on. Client IDs are shown in full: they are public
+  (they sit in the page's HTML) and are not secrets. An export
   made with it on says so at the top.
+- **Following the PayPal window is optional and off by default.** The "Follow the PayPal window"
+  switch in the toolbar popup asks for access to `paypal.com`. With it, Chrome tells the extension
+  the URL of PayPal's checkout window as the buyer moves through it; the extension keeps the host
+  and path only (identifiers in the path are replaced, the query string is dropped) plus the code
+  of PayPal's generic error page. Nothing is injected into PayPal's pages and their content is
+  never read. Without the switch, the extension is not given those URLs at all.
 - Captured data is kept in memory (and `chrome.storage.session`, so it survives the service worker
   being stopped) and is dropped when the tab closes or navigates.
 

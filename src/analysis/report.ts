@@ -1,7 +1,6 @@
 import type { Issue } from "../detectors/types";
 import { describeSdkLoad } from "../detectors/paypal/sdk-url";
 import { getDetector } from "../detectors/registry";
-import { maskClientId } from "../shared/redact";
 import type { Serialized } from "../shared/events";
 import { isMarker } from "../shared/serialize";
 import { formatFrame } from "../shared/stack";
@@ -66,9 +65,9 @@ function cell(text: string): string {
   return text.replace(/\|/g, "\\|").replace(/\n/g, " ");
 }
 
-export function displayClientId(clientId: string | undefined, redacted: boolean): string {
-  if (!clientId) return "—";
-  return redacted ? maskClientId(clientId) : clientId;
+/** Client IDs are public identifiers and are always shown in full. */
+export function displayClientId(clientId: string | undefined): string {
+  return clientId || "—";
 }
 
 export function buildMarkdownReport(input: ReportInput): string {
@@ -104,7 +103,7 @@ export function buildMarkdownReport(input: ReportInput): string {
   if (model.loads.length === 0) add("No SDK script was seen.", "");
   model.loads.forEach((load, i) => {
     add(`### Load ${i + 1}: ${load.parsed.generation} — ${load.parsed.env}`, "");
-    add(`- **URL:** \`${redacted ? load.src.replace(/(client-id=)([^&]+)/, (_m, a, b) => a + maskClientId(b)) : load.src}\``);
+    add(`- **URL:** \`${load.src}\``);
     add(`- **How:** ${load.insertedBy === "dynamic" ? "inserted by script" : "in the HTML"}${load.parsed.wrapper ? ` (via ${load.parsed.wrapper})` : ""}${load.async ? ", async" : ""}${load.defer ? ", defer" : ""}`);
     {
       const loader = sdkLoader(model, load);
@@ -116,7 +115,7 @@ export function buildMarkdownReport(input: ReportInput): string {
     if (rows.length) {
       add("", "| Parameter | Value | Meaning |", "|---|---|---|");
       for (const row of rows) {
-        const value = row.name === "client-id" ? displayClientId(row.value, redacted) : row.value;
+        const value = row.value;
         add(`| \`${cell(row.name)}\` | \`${cell(value || " ")}\` | ${cell(row.meaning)}${row.note ? ` _${cell(row.note)}_` : ""} |`);
       }
     }
@@ -158,6 +157,22 @@ export function buildMarkdownReport(input: ReportInput): string {
     }
     for (const n of c.network) add(`- \`${n.method} ${n.url}\` → ${n.status ?? "pending"} _(${n.callback})_`);
     add("");
+  }
+
+  if (model.attempts.length) {
+    add(`## Checkout attempts`, "");
+    for (const a of model.attempts) {
+      add(`### Attempt ${a.id} — ${a.outcome.replace(/-/g, " ")} (${a.componentLabel})`, "");
+      if (a.furthest) add(a.furthest, "");
+      add(`- **Order ID:** ${a.orderId ? `\`${a.orderId}\`` : "none returned"}`);
+      if (a.create) add(`- **${a.create.name}:** ${a.create.outcome ?? "still running"}${a.create.durationMs !== undefined ? ` in ${a.create.durationMs} ms` : ""}${a.create.error ? ` — ${a.create.error.message}` : ""}`);
+      if (a.window) add(`- **PayPal window:** opened${a.window.context ? ` as ${a.window.context}` : ""}${a.window.closeT !== undefined ? `, closed after ${Math.round(a.window.closeT - a.window.openT)} ms` : ", still open"}`);
+      const pages = a.pages.filter((p) => p.phase === "navigated");
+      if (pages.length) add(`- **PayPal pages:** ${pages.map((p) => `\`${p.path}\`${p.errorCode ? ` (error code ${p.errorCode})` : ""}`).join(" → ")}`);
+      if (a.shipping.length) add(`- **Shipping callbacks:** ${a.shipping.length}`);
+      for (const t of a.terminals) add(`- **${t.name}:** ${t.outcome ?? "still running"}${t.error ? ` — ${t.error.message}` : ""}`);
+      add("");
+    }
   }
 
   add(`## Timeline`, "", "| +ms | Event | Detail | Duration |", "|---:|---|---|---:|");
@@ -207,9 +222,7 @@ export function buildJsonReport(input: ReportInput): unknown {
       insertedBy: l.insertedBy,
       loaded: l.loaded,
       loadMs: l.loadMs,
-      params: describeSdkLoad(l.src, l.attrs).map((row) =>
-        row.name === "client-id" ? { ...row, value: displayClientId(row.value, input.redacted) } : row,
-      ),
+      params: describeSdkLoad(l.src, l.attrs),
     })),
     globals: model.globals,
     components: model.components.map((c) => ({
@@ -241,6 +254,7 @@ export function buildJsonReport(input: ReportInput): unknown {
     })),
     apiCalls: model.apiCalls.map((a) => ({ ...a, args: a.args.map((x) => toPlain(x)), result: toPlain(a.result) })),
     domElements: model.domElements,
+    checkoutAttempts: model.attempts,
     timeline: model.timeline,
     staticFindings: findings.map((f) => ({ ...f, code: f.code.length > 20000 ? f.code.slice(0, 20000) : f.code })),
   };

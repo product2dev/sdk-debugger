@@ -2,6 +2,7 @@ import type { PanelPortMessage, PpiEvent, RuntimeMessage, StoredEvent, TabState 
 import { buildModel } from "../analysis/model";
 import { countIssues, runLint } from "../analysis/lint";
 import { originPattern, siteKey } from "../shared/site";
+import { PAYPAL_WINDOW_ORIGINS, describePayPalUrl } from "../shared/paypal-url";
 
 /**
  * Service worker: registers the content scripts for the sites the user enabled, buffers captured
@@ -252,6 +253,7 @@ async function getState(tabId: number): Promise<TabState> {
     }
   }
   return {
+    followsPayPal: await chrome.permissions.contains({ origins: PAYPAL_WINDOW_ORIGINS }).catch(() => false),
     origin: site,
     enabled: !!site && sites.includes(site),
     hasPermission: !!site && (await hasPermission(site)),
@@ -326,6 +328,94 @@ chrome.runtime.onConnect.addListener((port) => {
   });
   port.onDisconnect.addListener(() => {
     if (tabId !== undefined) ports.get(tabId)?.delete(port);
+  });
+});
+
+// --------------------------------------------------------------------------------------------
+// PayPal's checkout window
+// --------------------------------------------------------------------------------------------
+//
+// With the optional paypal.com permission, Chrome reports the URL of PayPal's checkout window as
+// the buyer moves through it. Only the host and path are kept. Without the permission Chrome does
+// not give this worker the URL at all, so nothing is recorded. Nothing is injected into PayPal's
+// pages.
+
+interface PayPalWindow {
+  owner: number;
+  seen: boolean;
+  last?: string;
+}
+const paypalWindows = new Map<number, PayPalWindow>();
+let syntheticSeq = 0;
+
+const windowsRestored: Promise<void> = chrome.storage.session
+  .get("paypalWindows")
+  .then((stored) => {
+    for (const [id, value] of Object.entries((stored.paypalWindows as Record<string, PayPalWindow>) ?? {})) {
+      if (!paypalWindows.has(Number(id))) paypalWindows.set(Number(id), value);
+    }
+  })
+  .catch(() => undefined);
+
+function persistWindows(): void {
+  chrome.storage.session.set({ paypalWindows: Object.fromEntries(paypalWindows) }).catch(() => undefined);
+}
+
+function recordPayPalPage(owner: number, windowTabId: number, phase: "opened" | "navigated" | "closed", location?: { host: string; path: string; errorCode?: string }): void {
+  const event = {
+    type: "paypal-page",
+    seq: ++syntheticSeq,
+    t: Date.now(),
+    pt: -1,
+    detector: "paypal",
+    frameUrl: "",
+    isTop: false,
+    windowTabId,
+    phase,
+    ...location,
+  } as PpiEvent;
+  handleEvents(owner, -1, undefined, [event]);
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  const opener = tab.openerTabId;
+  if (tab.id === undefined || opener === undefined) return;
+  const id = tab.id;
+  void Promise.all([restored, windowsRestored]).then(() => {
+    // Only windows opened from a tab that is being inspected.
+    if (!tabs.has(opener)) return;
+    paypalWindows.set(id, { owner: opener, seen: false });
+    persistWindows();
+  });
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (!changeInfo.url) return; // absent unless the paypal.com permission was granted
+  const url = changeInfo.url;
+  void Promise.all([restored, windowsRestored]).then(() => {
+    const w = paypalWindows.get(tabId);
+    if (!w) return;
+    const location = describePayPalUrl(url);
+    if (!location) return;
+    const key = `${location.host}${location.path}|${location.errorCode ?? ""}`;
+    if (!w.seen) {
+      w.seen = true;
+      recordPayPalPage(w.owner, tabId, "opened");
+    }
+    if (w.last === key) return;
+    w.last = key;
+    recordPayPalPage(w.owner, tabId, "navigated", location);
+    persistWindows();
+  });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void windowsRestored.then(() => {
+    const w = paypalWindows.get(tabId);
+    if (!w) return;
+    paypalWindows.delete(tabId);
+    persistWindows();
+    if (w.seen) recordPayPalPage(w.owner, tabId, "closed");
   });
 });
 

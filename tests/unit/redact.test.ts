@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { maskClientId, redactEvent, redactString, redactUrl, redactValue } from "../../src/shared/redact";
+import { redactEvent, redactString, redactUrl, redactValue } from "../../src/shared/redact";
 import { Log } from "./helpers";
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
@@ -49,22 +49,11 @@ describe("redaction", () => {
     );
   });
 
-  it("masks the client ID in SDK URLs and v6 config, idempotently", () => {
+  it("leaves the client ID in full: it is public, not a secret", () => {
     const url = "https://www.paypal.com/sdk/js?client-id=AZDxjDScFpQtjWTOUtWKbyN_bDt4OgqaF4eYXlewfBP4&currency=USD";
-    const once = redactUrl(url);
-    expect(once).toBe("https://www.paypal.com/sdk/js?client-id=AZDxjD…fBP4&currency=USD");
-    expect(redactUrl(once)).toBe(once);
-    expect(redactUrl("https://www.paypal.com/sdk/js?client-id=test")).toBe("https://www.paypal.com/sdk/js?client-id=test");
-    expect(redactValue({ clientId: "AZDxjDScFpQtjWTOUtWKbyN_bDt4OgqaF4eYXlewfBP4", components: ["paypal-payments"] })).toEqual({
-      clientId: "AZDxjD…fBP4",
-      components: ["paypal-payments"],
-    });
-  });
-
-  it("masks client IDs but not the shared sandbox aliases", () => {
-    expect(maskClientId("AZDxjDScFpQtjWTOUtWKbyN_bDt4OgqaF4eYXlewfBP4")).toBe("AZDxjD…fBP4");
-    expect(maskClientId("test")).toBe("test");
-    expect(maskClientId("sb")).toBe("sb");
+    expect(redactUrl(url)).toBe(url);
+    const config = { clientId: "AZDxjDScFpQtjWTOUtWKbyN_bDt4OgqaF4eYXlewfBP4", clientToken: "abcdefghijklmnop", components: ["paypal-payments"] };
+    expect(redactValue(config)).toEqual({ ...config, clientToken: "[redacted 16 chars]" });
   });
 
   it("redacts script attributes, callback args and network bodies in events", () => {

@@ -220,6 +220,33 @@ export interface LoaderEvidenceEvent extends BaseEvent {
   source: string;
 }
 
+/**
+ * The SDK's checkout window (popup or in-page overlay). Seen from the merchant page as the overlay
+ * element the SDK adds to the page while PayPal's window is open.
+ */
+export interface CheckoutWindowEvent extends BaseEvent {
+  type: "checkout-window";
+  windowId: number;
+  phase: "open" | "info" | "close";
+  /** `popup` or `iframe`, read from the SDK's overlay; absent until known. */
+  context?: string;
+}
+
+/**
+ * A page of PayPal's own checkout window, recorded by the service worker from the window's URL
+ * (host and path only — never the query string). Only with the optional paypal.com permission.
+ */
+export interface PayPalPageEvent extends BaseEvent {
+  type: "paypal-page";
+  windowTabId: number;
+  phase: "opened" | "navigated" | "closed";
+  host?: string;
+  path?: string;
+  /** Decoded `code` of PayPal's generic error page. */
+  errorCode?: string;
+  title?: string;
+}
+
 export interface NoteEvent extends BaseEvent {
   type: "note";
   level: "info" | "warning";
@@ -241,6 +268,8 @@ export type PpiEvent =
   | DomElementEvent
   | EnvEvidenceEvent
   | LoaderEvidenceEvent
+  | CheckoutWindowEvent
+  | PayPalPageEvent
   | NoteEvent;
 
 export type PpiEventType = PpiEvent["type"];
@@ -289,6 +318,8 @@ export type RuntimeMessage =
   | { type: "collect-scripts-for"; tabId: number };
 
 export interface TabState {
+  /** The optional paypal.com permission is granted, so PayPal's checkout window can be followed. */
+  followsPayPal: boolean;
   origin: string | null;
   enabled: boolean;
   hasPermission: boolean;

@@ -51,7 +51,7 @@ test("instrumentation is off until the site is enabled, and can be switched off 
   await expect(popup.locator("#note")).toContainText("Off.");
   await expect(popup.locator("#hint")).toContainText("PayPal");
   const reloaded = page.waitForEvent("load");
-  await popup.locator(".toggle").click();
+  await popup.locator("#toggle-row").click();
   await reloaded;
   await expect(page.locator("#status")).toContainText("buttons rendered");
   expect(await untouched()).toMatchObject({ installed: true, trapped: true });
@@ -70,7 +70,7 @@ test("instrumentation is off until the site is enabled, and can be switched off 
 
   // Disable again: the tab reloads untouched.
   const reloadedAgain = page.waitForEvent("load");
-  await popup.locator(".toggle").click();
+  await popup.locator("#toggle-row").click();
   await reloadedAgain;
   await expect(page.locator("#status")).toContainText("buttons rendered");
   expect(await untouched()).toMatchObject({ installed: false, trapped: false });
@@ -220,6 +220,60 @@ test("an SDK loaded by Braintree's loadPayPalSDK() is reported on the summary", 
   await expect(panel.getByTestId("summary-text")).toContainText("loaded by the Braintree Web SDK");
   await panel.getByTestId("tabbtn-sdk").click();
   await expect(panel.getByTestId("sdk-load")).toContainText("braintree-web");
+});
+
+test("checkout attempts: the window, the outcome, and (opted in) the PayPal pages the buyer reached", async () => {
+  // Stand-in for PayPal's checkout window. The test build is granted paypal.com, which is what the
+  // "Follow the PayPal window" switch asks for.
+  await h.context.route(/^https:\/\/www\.paypal\.com\/(checkoutnow|signin|checkoutweb)/, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Pay with PayPal</title><p>mock PayPal window</p>" }),
+  );
+  const { page, tabId } = await openInspected(h, "v5-server");
+  await expect(page.locator("#status")).toContainText("buttons rendered");
+
+  // Attempt 1: the buyer opens PayPal, moves to the login page, hits an error page and closes.
+  const popupOpened = h.context.waitForEvent("page");
+  await page.evaluate(() => {
+    (window as any).__pp = window.open("https://www.paypal.com/checkoutnow?token=EC-SECRETTOKEN123&email=jane@example.com", "pp", "width=400,height=600");
+    (window as any).__mockPayPalSDK.nextOutcome = "cancel";
+  });
+  const popup = await popupOpened;
+  await popup.waitForLoadState();
+  await page.locator(".mock-paypal-button").click();
+  await expect(page.locator("#status")).toContainText("cancelled");
+  await popup.evaluate(() => history.pushState({}, "", "/signin?returnUri=secret-return"));
+  await popup.goto("https://www.paypal.com/checkoutweb/genericError?code=REVGQVVMVA%3D%3D&atomic-event-state=SECRETSTATE");
+  await popup.close();
+
+  // Attempt 2: approved.
+  await page.locator(".mock-paypal-button").click();
+  await expect(page.locator("#status")).toContainText("order captured: COMPLETED");
+
+  const panel = await openPanel(h, tabId);
+  const data = await waitForPanel(panel, (d) => d.model.attempts.length === 2 && d.model.attempts[1].outcome === "approved" && d.model.attempts[0].pages.some((p) => p.phase === "closed"));
+  const [first, second] = data.model.attempts;
+  expect(first.outcome).toBe("cancelled");
+  expect(first.orderId).toMatch(/^FIXTURE-ORDER-/);
+  expect(first.window).toMatchObject({ context: "popup" });
+  expect(first.window!.closeT).toBeGreaterThanOrEqual(first.window!.openT);
+  expect(first.pages.filter((p) => p.phase === "navigated").map((p) => p.path)).toEqual(["/checkoutnow", "/signin", "/checkoutweb/genericError"]);
+  expect(first.furthest).toBe("Last PayPal page: /checkoutweb/genericError (error code DEFAULT).");
+  expect(second.pages).toEqual([]);
+  expect(second.window?.closeT).toBeDefined();
+  // Nothing from the PayPal window's query strings is kept.
+  expect(JSON.stringify(data.model)).not.toMatch(/SECRET|jane@example\.com|returnUri/);
+
+  await expect(panel.getByTestId("attempt-summary")).toContainText("2 · 1 cancelled by buyer, 1 approved");
+  await panel.getByTestId("tabbtn-timeline").click();
+  const cards = panel.getByTestId("attempt");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText("Cancelled by buyer");
+  await expect(cards.first()).toContainText("PayPal page /checkoutweb/genericError");
+  await expect(cards.first()).toContainText("error code DEFAULT");
+  await expect(cards.nth(1)).toContainText("Approved");
+  await expect(cards.nth(1)).toContainText("PayPal window opened");
+  await expect(cards.nth(1).getByTestId("follow-hint")).toBeVisible();
+  await expect(cards.nth(1)).toContainText("POST /api/orders");
 });
 
 test("SDK use inside a same-site iframe is captured", async () => {

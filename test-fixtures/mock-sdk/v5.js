@@ -119,14 +119,27 @@
         if (config.onClick) {
           p = p.then(function () { return config.onClick({ fundingSource: config.fundingSource || "paypal" }, makeActions("click", flow)); });
         }
+        // Like the real SDK: while PayPal's window is open, an overlay element sits in <body>.
+        var overlay = null;
+        var closeOverlay = function () { if (overlay) { overlay.remove(); overlay = null; } };
         return p
           .then(function () {
             if (flow.rejected) return null;
+            overlay = document.createElement("div");
+            overlay.id = "paypal-overlay-uid_mock";
+            overlay.className = "paypal-checkout-sandbox";
+            var frame = document.createElement("iframe");
+            frame.className = "paypal-checkout-sandbox-iframe";
+            frame.style.display = "none";
+            overlay.appendChild(frame);
+            document.body.appendChild(overlay);
+            try { frame.contentDocument.body.innerHTML = '<div class="paypal-overlay-context-popup paypal-checkout-overlay"></div>'; } catch (e) {}
             if (config.createOrder) return config.createOrder({ paymentSource: config.fundingSource || "paypal" }, makeActions("order", flow));
             if (config.createSubscription) return config.createSubscription({}, makeActions("order", flow));
             return null;
           })
           .then(function (orderID) {
+            closeOverlay();
             if (!orderID) return;
             flow.orderID = orderID;
             if (window.__mockPayPalSDK.nextOutcome === "cancel") {
@@ -141,7 +154,7 @@
               );
             }
           })
-          .catch(fail);
+          .catch(function (err) { closeOverlay(); return fail(err); });
       },
     };
     live.push(instance);

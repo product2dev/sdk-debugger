@@ -3,7 +3,7 @@ import type { Issue, Severity } from "../detectors/types";
 import { describeSdkLoad, V5_DEFAULTS } from "../detectors/paypal/sdk-url";
 import { getDetector } from "../detectors/registry";
 import { countIssues } from "../analysis/lint";
-import { renders, sdkLoader, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
+import { renders, sdkLoader, type AttemptOutcome, type CheckoutAttempt, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
 import type { StaticFinding } from "../analysis/static";
 import { annotateCode, knownCallsFor } from "../analysis/annotate";
 import { displayClientId } from "../analysis/report";
@@ -106,7 +106,7 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
         </dd>
         <dt>Client ID</dt>
         <dd class="mono" data-testid="client-id">
-          {[...clientIds, ...v6Auth].map((id) => displayClientId(id, !raw)).join(", ") || "—"}
+          {[...clientIds, ...v6Auth].map((id) => displayClientId(id)).join(", ") || "—"}
         </dd>
         <dt>SDK loads</dt>
         <dd>
@@ -127,6 +127,19 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
                   {n > 1 ? ` ×${n}` : ""}
                 </a>
               ))}
+        </dd>
+        <dt>Checkout attempts</dt>
+        <dd data-testid="attempt-summary">
+          {model.attempts.length === 0 ? (
+            <span class="muted">none yet — click a PayPal button on the page</span>
+          ) : (
+            <a onClick={() => go("timeline")}>
+              {model.attempts.length} ·{" "}
+              {Array.from(new Set(model.attempts.map((a) => a.outcome)))
+                .map((o) => `${model.attempts.filter((a) => a.outcome === o).length} ${OUTCOME[o].label.toLowerCase()}`)
+                .join(", ")}
+            </a>
+          )}
         </dd>
         <dt>Funding</dt>
         <dd>
@@ -182,7 +195,7 @@ export function SdkLoadTab({ model, raw }: ViewProps) {
           >
             <div class="kv">
               <span class="muted">URL</span>
-              <span class="mono wrap">{raw ? load.src : load.src.replace(/(client-id=)([^&]+)/, (_m, a: string, b: string) => a + displayClientId(b, true))}</span>
+              <span class="mono wrap">{load.src}</span>
               <span class="muted">Inserted</span>
               <span>
                 {load.insertedBy === "dynamic" ? "by script" : load.insertedBy === "parser" ? "in the HTML" : "before the inspector started"}
@@ -215,7 +228,7 @@ export function SdkLoadTab({ model, raw }: ViewProps) {
                       {row.name}
                       {row.kind === "attribute" && <span class="muted"> attr</span>}
                     </td>
-                    <td class="mono wrap">{row.name === "client-id" ? displayClientId(row.value, !raw) : row.value || <span class="muted">(empty)</span>}</td>
+                    <td class="mono wrap">{row.value || <span class="muted">(empty)</span>}</td>
                     <td>
                       {row.meaning}
                       {row.note && <div class="note-warn">{row.note}</div>}
@@ -562,6 +575,8 @@ export function ComponentsTab(props: ViewProps) {
 
 const KIND_LABEL: Record<TimelineItem["kind"], string> = {
   page: "Page",
+  checkout: "Checkout",
+  "paypal-page": "PayPal",
   "sdk-download": "SDK",
   "sdk-script": "SDK",
   "sdk-loaded": "SDK",
@@ -575,6 +590,113 @@ const KIND_LABEL: Record<TimelineItem["kind"], string> = {
   dom: "DOM",
   note: "Note",
 };
+
+const OUTCOME: Record<AttemptOutcome, { label: string; kind: string }> = {
+  approved: { label: "Approved", kind: "ok" },
+  "approved-then-error": { label: "Approved, then error", kind: "error" },
+  error: { label: "Error", kind: "error" },
+  cancelled: { label: "Cancelled by buyer", kind: "warning" },
+  "create-failed": { label: "Order creation failed", kind: "error" },
+  "stopped-by-page": { label: "Stopped by the page (onClick)", kind: "warning" },
+  abandoned: { label: "Window closed, no callback", kind: "warning" },
+  "in-progress": { label: "In progress", kind: "pending" },
+};
+
+interface AttemptStep {
+  t: number;
+  label: string;
+  detail?: string;
+  took?: number;
+  bad?: boolean;
+}
+
+function attemptSteps(a: CheckoutAttempt): AttemptStep[] {
+  const steps: AttemptStep[] = [];
+  const callback = (inv: typeof a.click, extra?: string) => {
+    if (!inv) return;
+    const bad = inv.outcome === "threw" || inv.outcome === "rejected";
+    steps.push({
+      t: inv.t,
+      label: inv.name,
+      detail: bad ? `${inv.outcome}: ${inv.error?.message ?? ""}` : (extra ?? (inv.outcome === undefined ? "still running" : undefined)),
+      took: inv.durationMs,
+      bad,
+    });
+    for (const n of inv.network) {
+      let path = n.url;
+      try {
+        path = new URL(n.url).pathname;
+      } catch {
+        /* keep as is */
+      }
+      steps.push({ t: n.t, label: `  ${n.method} ${path}`, detail: n.status !== undefined ? `→ ${n.status}` : (n.error ?? "no response yet"), took: n.durationMs, bad: n.ok === false || !!n.error });
+    }
+  };
+  callback(a.click, a.click?.actionCalls.some((c) => c.path === "reject") ? "the page called actions.reject()" : undefined);
+  callback(a.create, typeof a.create?.value === "string" ? `→ ${a.create.value}` : undefined);
+  if (a.window) {
+    steps.push({ t: a.window.openT, label: "PayPal window opened", detail: a.window.context === "iframe" ? "in-page overlay (popup was not used)" : a.window.context });
+    if (a.window.closeT !== undefined) steps.push({ t: a.window.closeT, label: "PayPal window closed", detail: `open for ${ms(Math.round(a.window.closeT - a.window.openT))}` });
+  }
+  for (const p of a.pages) {
+    if (p.phase === "navigated") steps.push({ t: p.t, label: `  PayPal page ${p.path}`, detail: [p.errorCode && `error code ${p.errorCode}`, p.host].filter(Boolean).join(" · "), bad: !!p.errorCode });
+    else if (p.phase === "closed" && a.window?.closeT === undefined) steps.push({ t: p.t, label: "PayPal window closed" });
+  }
+  for (const inv of a.shipping) callback(inv);
+  for (const inv of a.terminals) callback(inv, inv.name.endsWith("onError") ? (isPlainSerialized(inv.args[0]) || isMarker(inv.args[0], "error") ? String((inv.args[0] as any).message ?? "") : undefined) : undefined);
+  return steps.sort((x, y) => x.t - y.t);
+}
+
+/** Each run through checkout, from click to outcome, with how far the buyer got. */
+function CheckoutAttempts({ model, go }: { model: Model; go: ViewProps["go"] }) {
+  if (model.attempts.length === 0) return null;
+  return (
+    <div data-testid="attempts">
+      <h2 class="group-title">Checkout attempts</h2>
+      <p class="hint">One per click on a PayPal button: what the page did, when PayPal's window opened and closed, and how it ended.</p>
+      {model.attempts.map((a) => {
+        const steps = attemptSteps(a);
+        const outcome = OUTCOME[a.outcome];
+        return (
+          <div class="card" data-testid="attempt" data-outcome={a.outcome}>
+            <div class="card-head">
+              <h3>Attempt {a.id}</h3>
+              <Badge kind={outcome.kind}>{outcome.label}</Badge>
+              <a onClick={() => go("components", { type: "component", uid: a.componentUid })}>{a.componentLabel}</a>
+              <span class="spacer" />
+              <span class="muted">
+                started +{ms(Math.max(0, Math.round(a.startT - model.startT)))}
+                {a.endT !== undefined && ` · lasted ${ms(Math.max(0, Math.round(a.endT - a.startT)))}`}
+              </span>
+            </div>
+            {a.furthest && <p data-testid="attempt-furthest">{a.furthest}</p>}
+            <div class="kv">
+              <span class="muted">Order ID</span>
+              <span class="mono" data-testid="attempt-order">{a.orderId ?? <span class="muted">none returned</span>}</span>
+            </div>
+            <table class="grid compact">
+              <tbody>
+                {steps.map((s) => (
+                  <tr class={s.bad ? "error" : ""}>
+                    <td class="num mono">+{ms(Math.max(0, Math.round(s.t - a.startT)))}</td>
+                    <td class="mono" style={{ whiteSpace: "pre" }}>{s.label}</td>
+                    <td class={s.bad ? "bad" : "muted"}>{s.detail}</td>
+                    <td class="num mono">{ms(s.took)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {a.window && a.pages.length === 0 && (
+              <p class="hint" data-testid="follow-hint">
+                To see which PayPal page the buyer reached, turn on "Follow the PayPal window" in the extension's toolbar popup, then try again.
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 /** How long after the page started loading each step of an SDK script's load happened. */
 function LoadTiming({ model }: { model: Model }) {
@@ -634,6 +756,8 @@ export function TimelineTab({ model, go }: ViewProps) {
   return (
     <div class="tab-body" data-testid="tab-timeline">
       <LoadTiming model={model} />
+      <CheckoutAttempts model={model} go={go} />
+      <h2 class="group-title">All events</h2>
       <div class="filters">
         {groups.map((g) => (
           <label class="filter">

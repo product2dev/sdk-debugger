@@ -613,6 +613,74 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
   }
 
   // ----------------------------------------------------------------------------------------
+  // Checkout window
+  // ----------------------------------------------------------------------------------------
+
+  // PayPal's button iframe opens the checkout popup itself, so the page never sees window.open.
+  // What the page does get is the SDK's overlay: a `.paypal-checkout-sandbox` element added to
+  // <body> while PayPal's window is open and removed when it closes. (Checked against v5 5.0.585.)
+  let overlayObserver: MutationObserver | undefined;
+  const openOverlays = new Map<Element, { windowId: number; context?: string }>();
+
+  function overlayContext(el: Element): string | undefined {
+    try {
+      const frame = el.querySelector("iframe.paypal-checkout-sandbox-iframe") as HTMLIFrameElement | null;
+      const overlay = frame?.contentDocument?.querySelector(".paypal-checkout-overlay");
+      const m = overlay && /paypal-overlay-context-([\w-]+)/.exec(overlay.className);
+      return m ? m[1] : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function isOverlay(node: Node): node is Element {
+    return node.nodeType === 1 && typeof (node as Element).className === "string" && /(^|\s)paypal-checkout-sandbox(\s|$)/.test((node as Element).className);
+  }
+
+  function overlayOpened(ctx: HookContext, el: Element): void {
+    if (openOverlays.has(el)) return;
+    const state: { windowId: number; context?: string } = { windowId: ctx.nextId() };
+    openOverlays.set(el, state);
+    state.context = overlayContext(el);
+    ctx.emit({ type: "checkout-window", windowId: state.windowId, phase: "open", context: state.context });
+    if (!state.context) {
+      // The overlay's content is written just after the element is added.
+      win.setTimeout(() => {
+        if (!openOverlays.has(el) || state.context) return;
+        state.context = overlayContext(el);
+        if (state.context) ctx.emit({ type: "checkout-window", windowId: state.windowId, phase: "info", context: state.context });
+      }, 600);
+    }
+  }
+
+  function watchCheckoutWindow(ctx: HookContext): void {
+    if (overlayObserver) return;
+    const body = win.document.body;
+    if (!body) return;
+    try {
+      overlayObserver = new win.MutationObserver((records) => {
+        try {
+          for (const record of records) {
+            for (const node of Array.from(record.addedNodes)) if (isOverlay(node)) overlayOpened(ctx, node);
+            for (const node of Array.from(record.removedNodes)) {
+              const state = openOverlays.get(node as Element);
+              if (!state) continue;
+              openOverlays.delete(node as Element);
+              ctx.emit({ type: "checkout-window", windowId: state.windowId, phase: "close", context: state.context });
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      });
+      overlayObserver.observe(body, { childList: true });
+      for (const el of Array.from(body.children)) if (isOverlay(el)) overlayOpened(ctx, el);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // ----------------------------------------------------------------------------------------
   // Hooks
   // ----------------------------------------------------------------------------------------
 
@@ -639,10 +707,12 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
 
     onScriptLoad(ctx) {
       checkNamespaces(ctx);
+      watchCheckoutWindow(ctx);
     },
 
     rescan(ctx) {
       checkNamespaces(ctx);
+      watchCheckoutWindow(ctx);
       scanDom(ctx);
       scanEnvironment(ctx);
     },

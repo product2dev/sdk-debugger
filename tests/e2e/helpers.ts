@@ -93,7 +93,7 @@ export async function openInspected(h: Harness, fixture: string): Promise<{ page
   const toggle = popup.locator("#enabled");
   if (!(await toggle.isChecked())) {
     const reloaded = page.waitForEvent("load");
-    await popup.locator(".toggle").click();
+    await popup.locator("#toggle-row").click();
     await reloaded;
   } else {
     await page.reload();

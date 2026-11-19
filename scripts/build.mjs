@@ -62,7 +62,8 @@ if (e2e) {
   // Playwright cannot click Chrome's permission prompt, so the test build is granted the local
   // fixture hosts up front. Nothing else differs from the real build.
   manifest.name += " (e2e)";
-  manifest.host_permissions = ["http://localhost/*", "http://127.0.0.1/*"];
+  // paypal.com stands in for the optional "Follow the PayPal window" permission.
+  manifest.host_permissions = ["http://localhost/*", "http://127.0.0.1/*", "https://*.paypal.com/*"];
 }
 await writeFile(path.join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2));
 

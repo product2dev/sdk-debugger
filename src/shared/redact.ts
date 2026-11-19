@@ -33,18 +33,6 @@ const SECRET_ATTRS = new Set([
 /** Query params in captured URLs whose values are secrets or personal data. */
 const SECRET_QUERY_RE = /([?&](?:[^=&]*(?:token|secret|password|email|signature|auth)[^=&]*)=)[^&#]*/gi;
 
-export function maskMiddle(value: string, keepStart = 6, keepEnd = 4): string {
-  if (value.length <= keepStart + keepEnd + 3) return value.length <= 4 ? value : value.slice(0, 2) + "…";
-  return `${value.slice(0, keepStart)}…${value.slice(-keepEnd)}`;
-}
-
-/** Client IDs are public but identify the merchant account, so they are shown partially masked. */
-export function maskClientId(clientId: string): string {
-  if (/^(sb|test|sandbox)$/i.test(clientId)) return clientId;
-  if (clientId.includes("…")) return clientId; // already masked
-  return maskMiddle(clientId, 6, 4);
-}
-
 export function redactString(text: string): string {
   return text
     .replace(JWT_RE, "[token redacted]")
@@ -54,11 +42,8 @@ export function redactString(text: string): string {
 }
 
 export function redactUrl(url: string): string {
-  return redactString(
-    url
-      .replace(SECRET_QUERY_RE, "$1[redacted]")
-      .replace(/([?&]client-id=)([^&#]+)/gi, (_m, prefix: string, id: string) => prefix + maskClientId(id)),
-  );
+  // The client ID is left as it is: it is public (it sits in the page's HTML) and is not a secret.
+  return redactString(url.replace(SECRET_QUERY_RE, "$1[redacted]"));
 }
 
 function isPersonKey(key: string, parentKey: string | undefined): boolean {
@@ -71,7 +56,7 @@ export function redactValue(value: Serialized, key?: string, parentKey?: string,
   if (value === null) return null;
   if (typeof value === "string") {
     if (key !== undefined) {
-      if (/^client[-_]?id$/i.test(key)) return maskClientId(value);
+      if (/^client[-_]?id$/i.test(key)) return value; // public, shown in full
       if (SECRET_KEY_RE.test(key) && value.length > 0) return `[redacted ${value.length} chars]`;
       if ((inPii || isPersonKey(key, parentKey)) && value.length > 0) return "[redacted]";
     } else if (inPii && value.length > 0) {

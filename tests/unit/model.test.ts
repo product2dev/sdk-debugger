@@ -289,8 +289,8 @@ describe("reports", () => {
     expect(md).not.toContain("PAYERXYZ");
     expect(md).not.toContain("A21AAsecrettoken");
     expect(md).not.toContain("jane@example.com");
-    expect(md).not.toContain("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
-    expect(md).toContain("AbCdEf…6789");
+    // The client ID is public and stays in full.
+    expect(md).toContain("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
     const json = JSON.stringify(buildJsonReport(input(true)));
     expect(json).not.toContain("PAYERXYZ");
     expect(json).not.toContain("jane@example.com");

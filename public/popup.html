@@ -17,6 +17,15 @@
         <span class="toggle-label">Enable on this site</span>
       </label>
       <p id="note" class="note"></p>
+      <label class="toggle" id="follow-row">
+        <input type="checkbox" id="follow" />
+        <span class="switch" aria-hidden="true"></span>
+        <span class="toggle-label">Follow the PayPal window</span>
+      </label>
+      <p id="follow-note" class="note">
+        Optional. Records which PayPal page the buyer reached (host and path only, never the rest of the URL) so
+        drop-offs can be located. Asks for access to paypal.com; nothing is added to PayPal's pages.
+      </p>
       <div id="status" class="status" hidden>
         <div class="status-line" id="detected"></div>
         <div class="counts" id="counts"></div>

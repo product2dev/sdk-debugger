@@ -128,6 +128,8 @@ export interface TimelineItem {
   offsetMs: number;
   kind:
     | "page"
+    | "checkout"
+    | "paypal-page"
     | "sdk-download"
     | "sdk-script"
     | "sdk-loaded"
@@ -148,6 +150,50 @@ export interface TimelineItem {
   frameId: number;
 }
 
+export interface CheckoutWindow {
+  id: string;
+  frameId: number;
+  openT: number;
+  closeT?: number;
+  /** `popup` or `iframe` (the SDK's in-page fallback when popups are blocked). */
+  context?: string;
+}
+
+/** A page of PayPal's own checkout window (host and path only). */
+export interface PayPalPage {
+  windowTabId: number;
+  t: number;
+  phase: "opened" | "navigated" | "closed";
+  host?: string;
+  path?: string;
+  errorCode?: string;
+  title?: string;
+}
+
+export type AttemptOutcome = "approved" | "approved-then-error" | "error" | "cancelled" | "create-failed" | "stopped-by-page" | "abandoned" | "in-progress";
+
+/** One run through checkout: from the buyer's click to approval, cancellation, error or drop-off. */
+export interface CheckoutAttempt {
+  id: number;
+  componentUid: string;
+  componentLabel: string;
+  frameId: number;
+  startT: number;
+  endT?: number;
+  click?: Invocation;
+  create?: Invocation;
+  /** The ID returned by createOrder / createSubscription…, for looking the attempt up elsewhere. */
+  orderId?: string;
+  window?: CheckoutWindow;
+  /** Pages of PayPal's window, when the optional paypal.com permission is on. */
+  pages: PayPalPage[];
+  shipping: Invocation[];
+  terminals: Invocation[];
+  outcome: AttemptOutcome;
+  /** How far the buyer is known to have got. */
+  furthest: string;
+}
+
 export interface Model {
   pageUrl: string;
   detected: boolean;
@@ -166,6 +212,9 @@ export interface Model {
   env: "sandbox" | "production" | "unknown";
   envReason: string;
   generations: Generation[];
+  checkoutWindows: CheckoutWindow[];
+  paypalPages: PayPalPage[];
+  attempts: CheckoutAttempt[];
   timeline: TimelineItem[];
   notes: { level: "info" | "warning"; message: string }[];
   eventCount: number;
@@ -244,6 +293,9 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     domElements: [],
     envEvidence: [],
     loaders: [],
+    checkoutWindows: [],
+    paypalPages: [],
+    attempts: [],
     env: "unknown",
     envReason: "",
     generations: [],
@@ -559,6 +611,36 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
         model.envEvidence.push({ env: e.env, source: e.source });
         break;
       }
+      case "checkout-window": {
+        const id = key(e.windowId);
+        let w = model.checkoutWindows.find((x) => x.id === id);
+        if (e.phase === "open" && !w) {
+          w = { id, frameId: e.frameId, openT: e.t, context: e.context };
+          model.checkoutWindows.push(w);
+          push(e, { kind: "checkout", title: "PayPal checkout window opened", detail: e.context ? `shown as ${e.context === "iframe" ? "an in-page overlay (iframe)" : `a ${e.context}`}` : undefined });
+        } else if (w) {
+          w.context ??= e.context;
+          if (e.phase === "close") {
+            w.closeT = e.t;
+            push(e, { kind: "checkout", title: "PayPal checkout window closed", durationMs: Math.round(e.t - w.openT) });
+          }
+        }
+        break;
+      }
+      case "paypal-page": {
+        model.paypalPages.push({ windowTabId: e.windowTabId, t: e.t, phase: e.phase, host: e.host, path: e.path, errorCode: e.errorCode, title: e.title });
+        if (e.phase === "navigated") {
+          push(e, {
+            kind: "paypal-page",
+            title: `PayPal window → ${e.path ?? ""}${e.errorCode ? ` (error code ${e.errorCode})` : ""}`,
+            detail: [e.host, e.title].filter(Boolean).join(" · ") || undefined,
+            level: e.errorCode || /error/i.test(e.path ?? "") ? "error" : undefined,
+          });
+        } else if (e.phase === "closed") {
+          push(e, { kind: "paypal-page", title: "PayPal window closed (tab)" });
+        }
+        break;
+      }
       case "loader-evidence": {
         const existing = model.loaders.find((l) => l.library === e.library);
         if (existing) {
@@ -604,6 +686,8 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     model.envReason = "a real client ID is used and nothing on the page shows which environment it belongs to yet";
   }
 
+  model.attempts = buildAttempts(model);
+
   // Download times come from the browser's records and predate the event that reported them.
   model.timeline.sort((a, b) => a.t - b.t);
   return model;
@@ -612,6 +696,110 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
 // -------------------------------------------------------------------------------------------
 // Helpers shared by rules, summary and UI
 // -------------------------------------------------------------------------------------------
+
+const ATTEMPT_START = /^(onClick|createOrder|createSubscription|createBillingAgreement|createVaultSetupToken)$/;
+const ATTEMPT_END = /^(onApprove|onCancel|onError)$/;
+const failed = (inv: Invocation | undefined) => inv?.outcome === "threw" || inv?.outcome === "rejected";
+
+/** Groups callbacks, the checkout window and PayPal's pages into checkout attempts. */
+function buildAttempts(model: Model): CheckoutAttempt[] {
+  const attempts: CheckoutAttempt[] = [];
+  for (const component of model.components) {
+    type Step = { t: number; name: string; inv?: Invocation };
+    const steps: Step[] = component.invocations.map((inv) => ({ t: inv.t, name: inv.name.split(".").pop()!, inv }));
+    // v6: a session's start() begins an attempt.
+    for (const m of component.methods) if (m.method === "start") steps.push({ t: m.t, name: "start" });
+    steps.sort((a, b) => a.t - b.t);
+
+    let current: CheckoutAttempt | undefined;
+    const begin = (t: number): CheckoutAttempt => {
+      current = {
+        id: 0,
+        componentUid: component.uid,
+        componentLabel: component.label,
+        frameId: component.frameId,
+        startT: t,
+        pages: [],
+        shipping: [],
+        terminals: [],
+        outcome: "in-progress",
+        furthest: "",
+      };
+      attempts.push(current);
+      return current;
+    };
+    for (const step of steps) {
+      const isClick = step.name === "onClick" || step.name === "start";
+      if (isClick || ATTEMPT_START.test(step.name)) {
+        const fresh = !current || current.terminals.length > 0 || (isClick ? !!(current.click || current.create) : !!current.create);
+        const attempt = fresh ? begin(step.t) : current!;
+        if (step.name === "onClick") attempt.click = step.inv;
+        else if (step.inv) attempt.create = step.inv;
+      } else if (ATTEMPT_END.test(step.name) && step.inv) {
+        (current ?? begin(step.t)).terminals.push(step.inv);
+      } else if (/^onShipping/.test(step.name) && step.inv) {
+        (current ?? begin(step.t)).shipping.push(step.inv);
+      }
+    }
+  }
+  attempts.sort((a, b) => a.startT - b.startT);
+  attempts.forEach((a, i) => (a.id = i + 1));
+
+  // The popup opens at the click, a moment before createOrder is called: allow the attempt to
+  // start a little after its window.
+  const owner = (t: number, taken: (a: CheckoutAttempt) => boolean, frameId?: number): CheckoutAttempt | undefined => {
+    let best: CheckoutAttempt | undefined;
+    for (const a of attempts) {
+      if (taken(a) || (frameId !== undefined && a.frameId !== frameId)) continue;
+      if (a.startT > t + 10_000) continue;
+      const end = a.terminals.length ? a.terminals[a.terminals.length - 1].t + 2_000 : Infinity;
+      if (end < t) continue;
+      if (!best || Math.abs(a.startT - t) < Math.abs(best.startT - t)) best = a;
+    }
+    return best;
+  };
+  for (const w of model.checkoutWindows) {
+    const a = owner(w.openT, (x) => !!x.window, w.frameId);
+    if (a) a.window = w;
+  }
+  const groups = new Map<number, PayPalPage[]>();
+  for (const page of model.paypalPages) {
+    const list = groups.get(page.windowTabId) ?? [];
+    list.push(page);
+    groups.set(page.windowTabId, list);
+  }
+  for (const pages of groups.values()) {
+    const a = owner(pages[0].t, (x) => x.pages.length > 0);
+    if (a) a.pages.push(...pages);
+  }
+
+  for (const a of attempts) {
+    const names = a.terminals.map((t) => t.name.split(".").pop());
+    const approve = a.terminals.find((t) => t.name.endsWith("onApprove"));
+    const tabClosed = a.pages.find((p) => p.phase === "closed");
+    if (approve) a.outcome = names.includes("onError") || failed(approve) ? "approved-then-error" : "approved";
+    else if (names.includes("onError")) a.outcome = "error";
+    else if (names.includes("onCancel")) a.outcome = "cancelled";
+    else if (failed(a.create)) a.outcome = "create-failed";
+    else if (a.click?.actionCalls.some((c) => c.path === "reject") && !a.create) a.outcome = "stopped-by-page";
+    else if (a.window?.closeT !== undefined || tabClosed) a.outcome = "abandoned";
+
+    if (typeof a.create?.value === "string") a.orderId = a.create.value;
+    const last = a.terminals[a.terminals.length - 1];
+    a.endT = last ? last.t + (last.durationMs ?? 0) : (a.window?.closeT ?? tabClosed?.t);
+
+    const visited = a.pages.filter((p) => p.phase === "navigated" && p.path);
+    const lastPage = visited[visited.length - 1];
+    if (approve) a.furthest = "The buyer approved the payment.";
+    else if (lastPage) a.furthest = `Last PayPal page: ${lastPage.path}${lastPage.errorCode ? ` (error code ${lastPage.errorCode})` : ""}${lastPage.title ? ` — "${lastPage.title}"` : ""}.`;
+    else if (a.shipping.length) a.furthest = "The buyer logged in and reached the review step (a shipping callback fired).";
+    else if (a.window) a.furthest = "The PayPal window opened. No shipping callback fired, so the buyer most likely did not get past login.";
+    else if (a.outcome === "create-failed") a.furthest = "The order could not be created, so checkout never started.";
+    else if (a.create) a.furthest = "The order was created; no PayPal window was seen opening.";
+    else a.furthest = "";
+  }
+  return attempts;
+}
 
 export interface SdkLoader {
   /** `page`: the merchant's own HTML or script. */
