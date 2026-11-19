@@ -28,6 +28,11 @@ test("screenshots", async () => {
     await panel.getByTestId(`tabbtn-${tab}`).click();
     await panel.waitForTimeout(400);
     await panel.screenshot({ path: `${dir}/${fixture}-${tab}.png`, fullPage: false });
+    if (tab === "code" && (await panel.locator(".ann-param").count())) {
+      await panel.locator(".ann-param").first().hover();
+      await panel.waitForTimeout(200);
+      await panel.screenshot({ path: `${dir}/${fixture}-code-hover.png`, fullPage: false });
+    }
   }
   const popup = await h.context.newPage();
   await popup.setViewportSize({ width: 340, height: 330 });

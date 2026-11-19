@@ -5,6 +5,7 @@ import { getDetector } from "../detectors/registry";
 import { countIssues } from "../analysis/lint";
 import { renders, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
 import type { StaticFinding } from "../analysis/static";
+import { annotateCode } from "../analysis/annotate";
 import { displayClientId } from "../analysis/report";
 import { getPath, isMarker, isPlainSerialized } from "../shared/serialize";
 import { formatFrame } from "../shared/stack";
@@ -420,7 +421,7 @@ function ComponentCard({ component, props }: { component: ComponentModel; props:
                 ))}
               </p>
             )}
-            <CodeBlock code={cb.source} pretty testId="callback-source" />
+            <CodeBlock code={cb.source} pretty testId="callback-source" annotate={(text) => annotateCode(text, [component], { rootCallback: cb.name })} />
             {cb.truncated && <p class="hint">Source truncated.</p>}
             {invocations.length === 0 ? <p class="hint">Not called yet.</p> : invocations.map((inv) => <InvocationRow inv={inv} />)}
           </Section>
@@ -641,15 +642,21 @@ function CallbackSources({ components, open }: { components: ComponentModel[]; o
   return (
     <>
       {withCallbacks.map((c) => (
-        <Section title={`Callbacks passed to ${c.label}`} count={c.callbacks.length} open={!!open} testId="code-callbacks">
-          {c.callbacks.map((cb) => (
-            <div>
-              <div class="mono">
-                {cb.name} {cb.looksLikeProxy && <Badge kind="neutral">forwarding wrapper</Badge>}
+        <Section title={`Callback functions ${c.label} received`} count={c.callbacks.length} open={open !== false} testId="code-callbacks">
+          <p class="hint">Each function exactly as the SDK received it, wherever in the bundle it is defined.</p>
+          {c.callbacks.map((cb) => {
+            const calls = c.invocations.filter((i) => i.name === cb.name).length;
+            return (
+            <div class="cb-source" data-testid="code-callback">
+              <div class="cb-source-head">
+                <span class="mono cb-name">{cb.name}</span>
+                <span class="muted">{calls === 0 ? "not called yet" : `called ${calls}×`}</span>
+                {cb.looksLikeProxy && <Badge kind="neutral">forwarding wrapper</Badge>}
               </div>
-              <CodeBlock code={cb.source} pretty />
+              <CodeBlock code={cb.source} pretty annotate={(text) => annotateCode(text, [c], { rootCallback: cb.name })} />
             </div>
-          ))}
+            );
+          })}
         </Section>
       ))}
     </>
@@ -684,6 +691,9 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
   const [view, setView] = useState<"original" | "bundle">(hasOriginal ? "original" : "bundle");
   const labels = Array.from(new Set(finding.matches.map((m) => m.label)));
   const components = (finding.runtimeComponentUids ?? []).map((uid) => model.components.find((c) => c.uid === uid)).filter(Boolean) as ComponentModel[];
+  // Code that was not seen running can still be matched to a component by the callbacks it defines.
+  const annotateWith = components.length > 0 ? components : finding.library ? [] : model.components;
+  const annotate = useMemo(() => (annotateWith.length ? (text: string) => annotateCode(text, annotateWith) : undefined), [model, finding.id]);
   return (
     <div class={`card${focused ? " focused" : ""}`} ref={ref} data-testid="finding-card">
       <div class="card-head">
@@ -729,9 +739,9 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
         </div>
       )}
       {view === "original" && finding.original?.snippet ? (
-        <CodeBlock code={finding.original.snippet.lines.join("\n")} startLine={finding.original.snippet.startLine} testId="finding-code" />
+        <CodeBlock code={finding.original.snippet.lines.join("\n")} startLine={finding.original.snippet.startLine} testId="finding-code" annotate={annotate} />
       ) : (
-        <CodeBlock code={finding.pretty ?? finding.code} pretty={!finding.pretty} testId="finding-code" />
+        <CodeBlock code={finding.pretty ?? finding.code} pretty={!finding.pretty} testId="finding-code" annotate={annotate} />
       )}
       <CallbackSources components={components} />
     </div>

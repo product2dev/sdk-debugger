@@ -127,6 +127,15 @@ test("v5 Buttons with server-side create and capture", async () => {
   await expect(panel.getByTestId("group-ran")).toBeVisible();
   await expect(panel.getByTestId("finding-card").getByTestId("to-component")).toHaveCount(1);
   await expect(panel.getByTestId("finding-card").getByTestId("code-callbacks")).toHaveCount(1);
+  // Callbacks are marked in the code, and hovering a name shows the value recorded at runtime.
+  const code = panel.getByTestId("finding-card").getByTestId("finding-code");
+  await expect(code.getByTestId("callback-legend")).toContainText("createOrder");
+  await expect(code.getByTestId("callback-band").first()).toBeAttached();
+  await code.locator(".ann-callback", { hasText: "createOrder" }).first().hover();
+  await expect(code.getByTestId("value-tip")).toContainText("callback passed to Buttons #1");
+  await code.locator(".ann-target").first().hover();
+  await expect(code.getByTestId("value-tip")).toContainText("#paypal-button-container");
+  await expect(panel.getByTestId("finding-card").getByTestId("code-callback")).toHaveCount(4);
   await expect(panel.getByTestId("finding-original")).toContainText("src/v5-server/app.js:35");
   await expect(panel.getByTestId("finding-code")).toContainText("createOrder: createOrderOnServer");
   await expect(panel.getByTestId("to-component")).toContainText("Buttons #1");

@@ -6,6 +6,7 @@ import json from "highlight.js/lib/languages/json";
 import type { Serialized } from "../shared/events";
 import { isMarker } from "../shared/serialize";
 import { prettyPrint } from "../analysis/pretty";
+import { applyAnnotations, type CodeAnnotations } from "../analysis/annotate";
 
 hljs.registerLanguage("javascript", javascript);
 hljs.registerLanguage("json", json);
@@ -69,6 +70,7 @@ export function CodeBlock({
   startLine,
   highlightLine,
   testId,
+  annotate,
 }: {
   code: string;
   lang?: "javascript" | "json" | "text";
@@ -76,8 +78,12 @@ export function CodeBlock({
   startLine?: number;
   highlightLine?: number;
   testId?: string;
+  /** Links the displayed text to runtime data: callback regions and hover values. */
+  annotate?: (text: string) => CodeAnnotations;
 }) {
   const [formatted, setFormatted] = useState<string | null>(null);
+  const [tip, setTip] = useState<{ text: string; left: number; top?: number; bottom?: number } | null>(null);
+  const preRef = useRef<HTMLPreElement>(null);
   useEffect(() => {
     let alive = true;
     setFormatted(null);
@@ -92,14 +98,40 @@ export function CodeBlock({
   }, [code, pretty]);
 
   const text = pretty ? (formatted ?? code) : code;
-  const html = useMemo(() => {
-    if (lang === "text" || text.length > 200_000) return null;
+  const notes = useMemo<CodeAnnotations | null>(() => {
+    if (!annotate || (pretty && formatted === null)) return null;
     try {
-      return hljs.highlight(text, { language: lang, ignoreIllegals: true }).value;
+      return annotate(text);
     } catch {
       return null;
     }
-  }, [text, lang]);
+  }, [text, annotate, pretty, formatted]);
+  const html = useMemo(() => {
+    if (lang === "text" || text.length > 200_000) return null;
+    try {
+      const highlighted = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value;
+      return notes ? applyAnnotations(highlighted, notes.annotations) : highlighted;
+    } catch {
+      return null;
+    }
+  }, [text, lang, notes]);
+
+  const showTip = (event: MouseEvent) => {
+    const el = (event.target as HTMLElement | null)?.closest?.("[data-tip]") as HTMLElement | null;
+    if (!el) return setTip(null);
+    const rect = el.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 468));
+    // Below the name when there is room, otherwise above it.
+    if (rect.bottom + 220 < window.innerHeight || rect.top < 240) setTip({ text: el.dataset.tip ?? "", left, top: rect.bottom + 4 });
+    else setTip({ text: el.dataset.tip ?? "", left, bottom: window.innerHeight - rect.top + 4 });
+  };
+  const scrollToLine = (line: number) => {
+    const pre = preRef.current;
+    if (!pre) return;
+    const lineHeight = parseFloat(getComputedStyle(pre).lineHeight) || 17;
+    pre.scrollTop = Math.max(0, line * lineHeight - lineHeight);
+    pre.scrollIntoView({ block: "nearest" });
+  };
 
   const lines = startLine !== undefined ? text.split("\n").length : 0;
   return (
@@ -107,7 +139,24 @@ export function CodeBlock({
       <div class="code-actions">
         <CopyButton text={text} />
       </div>
-      <pre>
+      {notes && notes.callbacks.length > 0 && (
+        <div class="code-legend" data-testid="callback-legend">
+          <span class="muted">Callbacks in this code:</span>
+          {notes.callbacks.map((cb) => (
+            <button type="button" class="legend-chip" onClick={() => scrollToLine(cb.startLine)} title="Scroll to this callback">
+              {cb.name}
+              <span class="muted"> {cb.calls === 0 ? "not called yet" : `called ${cb.calls}×`}</span>
+            </button>
+          ))}
+          {notes.annotations.length > 0 && <span class="muted legend-help">Hover an underlined name to see its value at runtime.</span>}
+        </div>
+      )}
+      {notes && notes.callbacks.length === 0 && notes.annotations.length > 0 && (
+        <div class="code-legend">
+          <span class="muted legend-help">Hover an underlined name to see its value at runtime.</span>
+        </div>
+      )}
+      <pre ref={preRef} onMouseOver={notes ? showTip : undefined} onMouseLeave={notes ? () => setTip(null) : undefined}>
         {startLine !== undefined && (
           <span class="gutter" aria-hidden="true">
             {Array.from({ length: lines }, (_, i) => (
@@ -115,8 +164,23 @@ export function CodeBlock({
             ))}
           </span>
         )}
-        {html !== null ? <code class="hljs" dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}
+        <span class="code-wrap">
+          {notes?.callbacks.map((cb) => (
+            <span
+              class="cb-band"
+              data-testid="callback-band"
+              data-name={cb.name}
+              style={{ top: `calc(${cb.startLine} * 1.5em)`, height: `calc(${cb.endLine - cb.startLine + 1} * 1.5em)` }}
+            />
+          ))}
+          {html !== null ? <code class="hljs" dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}
+        </span>
       </pre>
+      {tip && (
+        <div class="value-tip" data-testid="value-tip" style={{ left: `${tip.left}px`, top: tip.top !== undefined ? `${tip.top}px` : undefined, bottom: tip.bottom !== undefined ? `${tip.bottom}px` : undefined }}>
+          {tip.text}
+        </div>
+      )}
     </div>
   );
 }
