@@ -6,6 +6,7 @@ export const paypalStaticPatterns: StaticPattern[] = [
   { id: "buttons", label: ".Buttons( call", text: /\.Buttons\s*\(/ },
   { id: "callbacks", label: "createOrder / onApprove", text: /\b(createOrder|onApprove|createSubscription|createVaultSetupToken)\b/ },
   { id: "sdk-url", label: "SDK script URL", text: /sdk\/js|web-sdk\/v6/ },
+  { id: "braintree", label: "Braintree loadPayPalSDK", text: /loadPayPalSDK/ },
 ];
 
 export const paypalStaticNames: Detector["staticNames"] = {
@@ -19,6 +20,7 @@ export const paypalStaticNames: Detector["staticNames"] = {
     "loadScript",
     "loadCustomScript",
     "loadCoreSdkScript",
+    "loadPayPalSDK",
     "getFundingSources",
     "isFundingEligible",
     "rememberFunding",

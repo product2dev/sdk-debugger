@@ -567,6 +567,26 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
       reportedEvidence.add(key);
       ctx.emit({ type: "env-evidence", env, source });
     };
+    // Braintree's Web SDK can load the PayPal SDK itself (paypalCheckout.loadPayPalSDK()).
+    try {
+      let version: string | undefined;
+      let checkout = false;
+      let seen = false;
+      for (const script of Array.from(win.document.querySelectorAll("script[src]"))) {
+        const m = /braintreegateway\.com\/web\/([\w.-]+)\/js\/([\w-]+?)(?:\.min)?\.js/i.exec((script as HTMLScriptElement).src);
+        if (!m) continue;
+        seen = true;
+        version = version ?? m[1];
+        if (m[2] === "paypal-checkout") checkout = true;
+      }
+      const key = `loader|braintree|${seen}|${checkout}`;
+      if (seen && !reportedEvidence.has(key)) {
+        reportedEvidence.add(key);
+        ctx.emit({ type: "loader-evidence", library: "braintree-web", version, paypalCheckout: checkout, source: "script tags" });
+      }
+    } catch {
+      /* ignore */
+    }
     try {
       for (const frame of Array.from(win.document.querySelectorAll("iframe[src]"))) {
         let url: URL;

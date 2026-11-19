@@ -97,7 +97,7 @@ export const ATTRIBUTE_DOCS: Record<string, ParamDoc & { secret?: boolean }> = {
   "data-sdk-client-token": { meaning: "SDK client token (undocumented).", secret: true },
   "data-csp-nonce": { meaning: "Content-Security-Policy nonce passed on to the SDK.", secret: true },
   nonce: { meaning: "Content-Security-Policy nonce.", secret: true },
-  "data-sdk-integration-source": { meaning: "Tag saying which integration loaded the SDK (for example react-paypal-js)." },
+  "data-sdk-integration-source": { meaning: "Tag saying which integration loaded the SDK (for example react-paypal-js, or BRAINTREE_WEB_SDK when Braintree's loadPayPalSDK() inserted the script)." },
   "data-client-metadata-id": { meaning: "Risk / fraud correlation id (undocumented)." },
   "data-merchant-id": { meaning: "List of merchant IDs when merchant-id=* is used." },
   "data-popups-disabled": { meaning: "Asks the SDK not to open popups (undocumented)." },
@@ -111,6 +111,12 @@ export const ATTRIBUTE_DOCS: Record<string, ParamDoc & { secret?: boolean }> = {
   crossorigin: { meaning: "CORS mode for the script request." },
 };
 
+/**
+ * braintree-web's `paypalCheckout.loadPayPalSDK()` tags the script it inserts with this value
+ * (`BT_INTEGRATION_SOURCE` in braintree-web's paypal-checkout/constants.js).
+ */
+export const BRAINTREE_INTEGRATION_SOURCE = "BRAINTREE_WEB_SDK";
+
 export interface ParsedSdkUrl {
   generation: Generation;
   host: string;
@@ -121,7 +127,7 @@ export interface ParsedSdkUrl {
   env: "sandbox" | "production" | "unknown";
   envReason: string;
   namespace: string;
-  wrapper?: "paypal-js" | "react-paypal-js";
+  wrapper?: "paypal-js" | "react-paypal-js" | "braintree-web";
   components: string[];
 }
 
@@ -170,6 +176,8 @@ export function parseSdkUrl(src: string, attrs: Record<string, string> = {}): Pa
   let wrapper: ParsedSdkUrl["wrapper"];
   if (attrs["data-react-paypal-script-id"] || attrs["data-sdk-integration-source"] === "react-paypal-js" || library === "react-paypal-js") {
     wrapper = "react-paypal-js";
+  } else if (attrs["data-sdk-integration-source"] === BRAINTREE_INTEGRATION_SOURCE) {
+    wrapper = "braintree-web";
   } else if (library === "paypal-js" || "data-loading-state" in attrs) {
     wrapper = "paypal-js";
   }

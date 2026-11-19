@@ -196,6 +196,15 @@ Because factory names are open-ended, the inspector wraps **every instance metho
 
 ---
 
+## 3a. SDK loaded by Braintree
+
+Read from braintree-web's source (`src/paypal-checkout/paypal-checkout.js` and `constants.js` on the `main` branch), not from developer.paypal.com:
+
+- `paypalCheckoutInstance.loadPayPalSDK(options)` creates the `<script>` itself and inserts it at the top of `<head>`. The URL is `https://www.paypal.com/sdk/js?` plus the options as query params, with defaults `components=buttons`, and `intent=capture` + `currency=USD` (or `intent=tokenize` with `vault`). The `client-id` comes from the Braintree configuration unless passed.
+- It sets `data-sdk-integration-source="BRAINTREE_WEB_SDK"`, `data-client-metadata-id` (Braintree's analytics session id), `data-page-type`, any `dataAttributes` the merchant passed, and in vault flows `data-user-id-token`.
+- **The inspector treats `data-sdk-integration-source="BRAINTREE_WEB_SDK"` as proof** that Braintree loaded the SDK.
+- **Not confirmed:** which braintree-web version started setting that tag. For an untagged, script-inserted v5 SDK on a page that also has Braintree's `paypal-checkout` script from `js.braintreegateway.com`, the inspector says "probably" — the merchant's own code could have inserted the script instead. Braintree bundled from npm (no `js.braintreegateway.com` script tag) and untagged is not detected.
+
 ## 4. What could not be confirmed in the docs
 
 | Claim | Status | How the inspector treats it |

@@ -209,6 +209,17 @@ export interface EnvEvidenceEvent extends BaseEvent {
   source: string;
 }
 
+/** Another library on the page that can load the SDK on the merchant's behalf. */
+export interface LoaderEvidenceEvent extends BaseEvent {
+  type: "loader-evidence";
+  library: "braintree-web";
+  version?: string;
+  /** Braintree's PayPal Checkout component (the part with `loadPayPalSDK()`) is present. */
+  paypalCheckout: boolean;
+  /** Where it was seen, e.g. `script tags` or `window.braintree`. */
+  source: string;
+}
+
 export interface NoteEvent extends BaseEvent {
   type: "note";
   level: "info" | "warning";
@@ -229,6 +240,7 @@ export type PpiEvent =
   | ApiCallEvent
   | DomElementEvent
   | EnvEvidenceEvent
+  | LoaderEvidenceEvent
   | NoteEvent;
 
 export type PpiEventType = PpiEvent["type"];

@@ -83,6 +83,10 @@ const STATEMENT_TYPES = new Set([
 
 const LIBRARY_SIGNATURES: { library: string; text: RegExp }[] = [
   {
+    library: "braintree-web",
+    text: /BRAINTREE_WEB_SDK|paypal_hermes|PAYPAL_SDK_SCRIPT_LOAD|braintree-web\//,
+  },
+  {
     library: "react-paypal-js",
     text: /data-react-paypal-script-id|usePayPalScriptReducer must be used within|Failed to render <PayPal|usePayPal must be used within a PayPalProvider|paypal-buttons-disabled/,
   },

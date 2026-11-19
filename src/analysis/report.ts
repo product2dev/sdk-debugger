@@ -6,7 +6,7 @@ import type { Serialized } from "../shared/events";
 import { isMarker } from "../shared/serialize";
 import { formatFrame } from "../shared/stack";
 import { countIssues } from "./lint";
-import { renders, type Model } from "./model";
+import { renders, sdkLoader, type Model } from "./model";
 import type { StaticFinding } from "./static";
 import type { OriginalLocation } from "./sourcemap";
 
@@ -106,6 +106,10 @@ export function buildMarkdownReport(input: ReportInput): string {
     add(`### Load ${i + 1}: ${load.parsed.generation} — ${load.parsed.env}`, "");
     add(`- **URL:** \`${redacted ? load.src.replace(/(client-id=)([^&]+)/, (_m, a, b) => a + maskClientId(b)) : load.src}\``);
     add(`- **How:** ${load.insertedBy === "dynamic" ? "inserted by script" : "in the HTML"}${load.parsed.wrapper ? ` (via ${load.parsed.wrapper})` : ""}${load.async ? ", async" : ""}${load.defer ? ", defer" : ""}`);
+    {
+      const loader = sdkLoader(model, load);
+      add(`- **Loaded by:** ${loader.confidence === "likely" ? "probably " : ""}${loader.name} (${loader.reason})`);
+    }
     add(`- **Global:** window.${load.parsed.namespace}`);
     if (load.loaded !== undefined) add(`- **Loaded:** ${load.loaded ? `yes, in ${load.loadMs} ms` : "FAILED"}`);
     const rows = describeSdkLoad(load.src, load.attrs);
@@ -199,6 +203,7 @@ export function buildJsonReport(input: ReportInput): unknown {
       environment: l.parsed.env,
       namespace: l.parsed.namespace,
       wrapper: l.parsed.wrapper,
+      loadedBy: sdkLoader(model, l),
       insertedBy: l.insertedBy,
       loaded: l.loaded,
       loadMs: l.loadMs,

@@ -1,5 +1,5 @@
 import type { ComponentModel, Model } from "../../analysis/model";
-import { allNetwork, renders } from "../../analysis/model";
+import { allNetwork, renders, sdkLoader } from "../../analysis/model";
 import { getPath } from "../../shared/serialize";
 import { SANDBOX_CLIENT_IDS } from "./sdk-url";
 
@@ -86,7 +86,9 @@ export function summarizePayPal(model: Model): string {
   if (v6.length || model.generations.includes("v6")) sdkNames.push("the PayPal Web SDK v6");
   let first = `This page uses ${joinList(sdkNames) || "a PayPal SDK"}`;
   if (versions.length) first += ` (version ${versions.join(", ")})`;
-  if (wrapper) first += `, loaded through the ${wrapper} library`;
+  const braintree = loads.map((l) => sdkLoader(model, l)).find((l) => l.library === "braintree-web");
+  if (braintree) first += braintree.confidence === "certain" ? ", loaded by the Braintree Web SDK" : ", probably loaded by the Braintree Web SDK";
+  else if (wrapper) first += `, loaded through the ${wrapper} library`;
   else if (loads.length && loads.every((l) => l.insertedBy === "dynamic")) first += ", inserted by script rather than written in the HTML";
   if (model.env !== "unknown") first += `, in the ${model.env} environment`;
   parts.push(first + ".");

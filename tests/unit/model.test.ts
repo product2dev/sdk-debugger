@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildModel, isProductionHost, looksLikeForwarder, renders } from "../../src/analysis/model";
+import { buildModel, isProductionHost, looksLikeForwarder, renders, sdkLoader } from "../../src/analysis/model";
 import { buildJsonReport, buildMarkdownReport, toPlain } from "../../src/analysis/report";
 import { summarizePayPal } from "../../src/detectors/paypal/summary";
 import { redactEvents } from "../../src/shared/redact";
@@ -159,6 +159,50 @@ describe("isProductionHost", () => {
     ["https://www.contest.com/", true],
   ])("%s → %s", (url, expected) => {
     expect(isProductionHost(url)).toBe(expected);
+  });
+});
+
+describe("who loaded the SDK", () => {
+  const TAGGED = { "data-sdk-integration-source": "BRAINTREE_WEB_SDK", "data-page-type": "checkout", "data-client-metadata-id": "abc" };
+
+  it("recognises a script inserted by Braintree's loadPayPalSDK() from its tag", () => {
+    const log = new Log();
+    log.script(`${SDK}?components=buttons&intent=capture&currency=USD&client-id=test`, TAGGED, { insertedBy: "dynamic" });
+    const model = log.model();
+    expect(model.loads[0].parsed.wrapper).toBe("braintree-web");
+    expect(sdkLoader(model, model.loads[0])).toMatchObject({ library: "braintree-web", name: "Braintree Web SDK", confidence: "certain" });
+    expect(summarizePayPal(model)).toContain("loaded by the Braintree Web SDK");
+  });
+
+  it("says probably when Braintree's PayPal Checkout is on the page but the script is not tagged", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=test`, {}, { insertedBy: "dynamic" });
+    log.raw({ type: "loader-evidence", library: "braintree-web", version: "3.90.0", paypalCheckout: true, source: "script tags" } as any);
+    const model = log.model();
+    const loader = sdkLoader(model, model.loads[0]);
+    expect(loader).toMatchObject({ library: "braintree-web", confidence: "likely" });
+    expect(loader.reason).toContain("3.90.0");
+    expect(summarizePayPal(model)).toContain("probably loaded by the Braintree Web SDK");
+  });
+
+  it("does not credit Braintree for a script written in the HTML, or without its PayPal Checkout component", () => {
+    const inHtml = new Log();
+    inHtml.script(`${SDK}?client-id=test`);
+    inHtml.raw({ type: "loader-evidence", library: "braintree-web", paypalCheckout: true, source: "script tags" } as any);
+    expect(sdkLoader(inHtml.model(), inHtml.model().loads[0])).toMatchObject({ library: "page", name: "the page's HTML" });
+
+    const noCheckout = new Log();
+    noCheckout.script(`${SDK}?client-id=test`, {}, { insertedBy: "dynamic" });
+    noCheckout.raw({ type: "loader-evidence", library: "braintree-web", paypalCheckout: false, source: "script tags" } as any);
+    const model = noCheckout.model();
+    expect(sdkLoader(model, model.loads[0])).toMatchObject({ library: "page", name: "the page's own script" });
+    expect(summarizePayPal(model)).not.toContain("Braintree");
+  });
+
+  it("names the other loader libraries", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=test`, { "data-react-paypal-script-id": "react-paypal-js-1" }, { insertedBy: "dynamic" });
+    expect(sdkLoader(log.model(), log.model().loads[0])).toMatchObject({ library: "react-paypal-js", confidence: "certain" });
   });
 });
 

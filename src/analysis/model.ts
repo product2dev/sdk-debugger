@@ -161,6 +161,8 @@ export interface Model {
   apiCalls: { namespace: string; name: string; args: Serialized[]; result?: Serialized; error?: ErrorInfo; stack: Frame[]; t: number }[];
   domElements: { kind: "message-attr" | "web-component"; tag: string; attrs: Record<string, string>; target: TargetInfo; t: number }[];
   envEvidence: { env: "sandbox" | "production"; source: string }[];
+  /** Other libraries on the page that can load the SDK for the merchant (Braintree). */
+  loaders: { library: "braintree-web"; version?: string; paypalCheckout: boolean; source: string }[];
   env: "sandbox" | "production" | "unknown";
   envReason: string;
   generations: Generation[];
@@ -241,6 +243,7 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     apiCalls: [],
     domElements: [],
     envEvidence: [],
+    loaders: [],
     env: "unknown",
     envReason: "",
     generations: [],
@@ -556,6 +559,14 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
         model.envEvidence.push({ env: e.env, source: e.source });
         break;
       }
+      case "loader-evidence": {
+        const existing = model.loaders.find((l) => l.library === e.library);
+        if (existing) {
+          existing.paypalCheckout ||= e.paypalCheckout;
+          existing.version ??= e.version;
+        } else model.loaders.push({ library: e.library, version: e.version, paypalCheckout: e.paypalCheckout, source: e.source });
+        break;
+      }
       case "note": {
         model.notes.push({ level: e.level, message: e.message });
         push(e, { kind: "note", title: e.message, level: e.level === "warning" ? "warning" : undefined });
@@ -601,6 +612,45 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
 // -------------------------------------------------------------------------------------------
 // Helpers shared by rules, summary and UI
 // -------------------------------------------------------------------------------------------
+
+export interface SdkLoader {
+  /** `page`: the merchant's own HTML or script. */
+  library: "braintree-web" | "react-paypal-js" | "paypal-js" | "page";
+  name: string;
+  /** `certain`: the script is tagged by the library. `likely`: inferred from what else is on the page. */
+  confidence: "certain" | "likely";
+  reason: string;
+}
+
+/** What put an SDK script on the page: a loader library, or the merchant's own HTML / script. */
+export function sdkLoader(model: Model, load: SdkLoad): SdkLoader {
+  const source = load.attrs["data-sdk-integration-source"];
+  switch (load.parsed.wrapper) {
+    case "braintree-web":
+      return {
+        library: "braintree-web",
+        name: "Braintree Web SDK",
+        confidence: "certain",
+        reason: `the script is tagged data-sdk-integration-source="${source}", which Braintree's paypalCheckout.loadPayPalSDK() sets`,
+      };
+    case "react-paypal-js":
+      return { library: "react-paypal-js", name: "react-paypal-js", confidence: "certain", reason: "the script carries react-paypal-js's attributes" };
+    case "paypal-js":
+      return { library: "paypal-js", name: "paypal-js", confidence: "certain", reason: "the script carries the paypal-js loader's attributes" };
+  }
+  const braintree = model.loaders.find((l) => l.library === "braintree-web" && l.paypalCheckout);
+  if (braintree && load.insertedBy === "dynamic" && load.parsed.generation === "v5") {
+    return {
+      library: "braintree-web",
+      name: "Braintree Web SDK",
+      confidence: "likely",
+      reason: `the script was inserted by script and Braintree's PayPal Checkout component${braintree.version ? ` (${braintree.version})` : ""} is on the page; the script is not tagged, as with older Braintree versions, so the page's own code could also have inserted it`,
+    };
+  }
+  return load.insertedBy === "dynamic"
+    ? { library: "page", name: "the page's own script", confidence: "certain", reason: "inserted by script, with no loader library's attributes" }
+    : { library: "page", name: "the page's HTML", confidence: "certain", reason: "a script tag written in the HTML" };
+}
 
 export function v5Loads(model: Model): SdkLoad[] {
   return model.loads.filter((l) => l.parsed.generation === "v5");

@@ -3,7 +3,7 @@ import type { Issue, Severity } from "../detectors/types";
 import { describeSdkLoad, V5_DEFAULTS } from "../detectors/paypal/sdk-url";
 import { getDetector } from "../detectors/registry";
 import { countIssues } from "../analysis/lint";
-import { renders, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
+import { renders, sdkLoader, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
 import type { StaticFinding } from "../analysis/static";
 import { annotateCode, knownCallsFor } from "../analysis/annotate";
 import { displayClientId } from "../analysis/report";
@@ -85,6 +85,20 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
           {versions.length > 0 && <span class="muted"> · {versions.join(", ")}</span>}
           {wrapper && <span class="muted"> · via {wrapper}</span>}
         </dd>
+        <dt>Loaded by</dt>
+        <dd data-testid="loaded-by">
+          {model.loads.length === 0 ? (
+            "—"
+          ) : (
+            Array.from(new Map(model.loads.map((l) => sdkLoader(model, l)).map((l) => [l.name + l.confidence, l])).values()).map((loader) => (
+              <div>
+                {loader.library === "braintree-web" ? <Badge kind="info">Braintree</Badge> : null} {loader.confidence === "likely" ? "Probably " : ""}
+                {loader.name}
+                <span class="muted"> · {loader.reason}</span>
+              </div>
+            ))
+          )}
+        </dd>
         <dt>Environment</dt>
         <dd>
           <Badge kind={model.env}>{model.env}</Badge>
@@ -153,7 +167,15 @@ export function SdkLoadTab({ model, raw }: ViewProps) {
             title={
               <>
                 Load {i + 1} <Badge kind="gen">{load.parsed.generation}</Badge> <Badge kind={load.parsed.env}>{load.parsed.env}</Badge>
-                {load.parsed.wrapper && <Badge kind="neutral">{load.parsed.wrapper}</Badge>}
+                {(() => {
+                  const loader = sdkLoader(model, load);
+                  return loader.library === "page" ? null : (
+                    <Badge kind="neutral">
+                      {loader.confidence === "likely" ? "probably " : ""}
+                      {loader.library}
+                    </Badge>
+                  );
+                })()}
                 {load.loaded === false && <Badge kind="error">failed</Badge>}
               </>
             }
@@ -906,7 +928,7 @@ export function CodeTab(props: ViewProps) {
         <div class="library-toggle">
           <label class="filter">
             <input type="checkbox" checked={showLibrary} onChange={() => setShowLibrary(!showLibrary)} />
-            Show {library.length} finding{library.length === 1 ? "" : "s"} inside wrapper libraries (paypal-js, react-paypal-js)
+            Show {library.length} finding{library.length === 1 ? "" : "s"} inside libraries (paypal-js, react-paypal-js, Braintree)
           </label>
         </div>
       )}

@@ -181,6 +181,47 @@ test("the panel follows the tab across navigations", async () => {
   await expect(panel.getByTestId("empty-state")).toBeVisible();
 });
 
+test("an SDK loaded by Braintree's loadPayPalSDK() is reported on the summary", async () => {
+  // A stand-in for braintree-web: the real one needs merchant credentials. It inserts the PayPal
+  // script the way paypalCheckout.loadPayPalSDK() does, including its integration-source tag.
+  await h.context.route(/^https:\/\/js\.braintreegateway\.com\/web\//, (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `window.braintree = { paypalCheckout: { loadPayPalSDK: function (o) { return new Promise(function (resolve) {
+        var s = document.createElement("script");
+        s.setAttribute("data-sdk-integration-source", "BRAINTREE_WEB_SDK");
+        s.setAttribute("data-page-type", "checkout");
+        s.onload = resolve;
+        s.src = "https://www.paypal.com/sdk/js?components=buttons&intent=capture&currency=" + o.currency + "&client-id=test";
+        document.head.insertBefore(s, document.head.firstElementChild);
+      }); } } };`,
+    }),
+  );
+  await h.context.route("**/braintree-page/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html><head><title>Braintree page</title>
+        <script src="https://js.braintreegateway.com/web/3.100.0/js/paypal-checkout.min.js"></script></head>
+        <body><div id="pp"></div><pre id="status"></pre><script>
+          braintree.paypalCheckout.loadPayPalSDK({ currency: "USD" }).then(function () {
+            return paypal.Buttons({ createOrder: function () { return "X"; }, onApprove: function () {} }).render("#pp");
+          }).then(function () { document.getElementById("status").textContent = "rendered"; });
+        </script></body></html>`,
+    }),
+  );
+  const { page, tabId } = await openInspected(h, "braintree-page");
+  await expect(page.locator("#status")).toHaveText("rendered");
+  const panel = await openPanel(h, tabId);
+  const data = await waitForPanel(panel, (d) => d.model.components.length === 1 && d.model.loaders.length === 1);
+  expect(data.model.loads[0].parsed.wrapper).toBe("braintree-web");
+  expect(data.model.loaders[0]).toMatchObject({ library: "braintree-web", version: "3.100.0", paypalCheckout: true });
+  await expect(panel.getByTestId("loaded-by")).toContainText("Braintree Web SDK");
+  await expect(panel.getByTestId("loaded-by")).not.toContainText("Probably");
+  await expect(panel.getByTestId("summary-text")).toContainText("loaded by the Braintree Web SDK");
+  await panel.getByTestId("tabbtn-sdk").click();
+  await expect(panel.getByTestId("sdk-load")).toContainText("braintree-web");
+});
+
 test("SDK use inside a same-site iframe is captured", async () => {
   const { page, tabId } = await openInspected(h, "iframe-host");
   const frame = page.frameLocator("#checkout-frame");
@@ -296,7 +337,8 @@ test("privacy: minimal permissions, and nothing is sent anywhere", async () => {
 
   // Across this whole test file, the browser only ever talked to the fixture server and to the
   // (mocked) PayPal SDK URLs that the fixture pages themselves load.
-  const allowed = new Set(["localhost", "www.paypal.com", "www.sandbox.paypal.com"]);
+  // js.braintreegateway.com is the (mocked) Braintree script that the Braintree test page loads.
+  const allowed = new Set(["localhost", "www.paypal.com", "www.sandbox.paypal.com", "js.braintreegateway.com"]);
   expect(requestedHosts.has("localhost")).toBe(true);
   expect([...requestedHosts].filter((host) => !allowed.has(host))).toEqual([]);
 });
