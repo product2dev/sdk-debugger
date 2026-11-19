@@ -209,6 +209,17 @@ export interface EnvEvidenceEvent extends BaseEvent {
   source: string;
 }
 
+/**
+ * What a document embeds: the sites of its visible iframes (scheme and host only) and how many
+ * PayPal button frames it contains. Lets the panel say when checkout lives in a frame that is not
+ * being inspected.
+ */
+export interface FrameEvidenceEvent extends BaseEvent {
+  type: "frame-evidence";
+  sites: { site: string; count: number }[];
+  paypalButtons: number;
+}
+
 /** Another library on the page that can load the SDK on the merchant's behalf. */
 export interface LoaderEvidenceEvent extends BaseEvent {
   type: "loader-evidence";
@@ -268,6 +279,7 @@ export type PpiEvent =
   | DomElementEvent
   | EnvEvidenceEvent
   | LoaderEvidenceEvent
+  | FrameEvidenceEvent
   | CheckoutWindowEvent
   | PayPalPageEvent
   | NoteEvent;

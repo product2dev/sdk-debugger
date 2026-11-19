@@ -222,3 +222,7 @@ h5 { font-size: 11px; margin: 10px 0 4px; color: var(--muted); text-transform: u
 .chip.clickable:hover, .chip.clickable.on { border-color: var(--accent); color: var(--accent); }
 .flash-band { position: absolute; left: -10px; right: -10px; height: 1.5em; background: rgba(250, 200, 80, 0.28); border-left: 3px solid var(--warning); pointer-events: none; animation: flash-fade 2.4s ease-out forwards; }
 @keyframes flash-fade { 0%, 55% { opacity: 1; } 100% { opacity: 0.35; } }
+
+.frame-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.frame-row .mono { overflow-wrap: anywhere; }
+.alert.info { background: var(--bg-2, rgba(127,127,127,.12)); }

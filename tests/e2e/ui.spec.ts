@@ -313,6 +313,41 @@ test("SDK use inside a same-site iframe is captured", async () => {
   await expect(panel.getByTestId("sdk-load")).toContainText("/v5-server/");
 });
 
+test("checkout inside a frame from another hostname is pointed out and can be inspected", async () => {
+  const { page, tabId } = await openInspected(h, "iframe-cross-site");
+  const frame = page.frameLocator("#checkout-frame");
+  await expect(frame.locator("#status")).toContainText("buttons rendered");
+  const panel = await openPanel(h, tabId);
+  // Only the top page's site is enabled: nothing is captured, and the panel says where to look.
+  const before = await waitForPanel(panel, (d) => d.model.embeddedFrames.length === 1);
+  expect(before.model.components).toHaveLength(0);
+  expect(before.model.embeddedFrames[0]).toMatchObject({ site: "http://127.0.0.1", inspected: false });
+  await panel.getByTestId("tabbtn-components").click();
+  await expect(panel.getByTestId("frame-notice")).toContainText("No PayPal button was captured");
+  await expect(panel.getByTestId("frame-site")).toContainText("http://127.0.0.1");
+
+  // One click inspects the frame's site as well; the page reloads and the buttons are captured.
+  const reloaded = page.waitForEvent("load");
+  await panel.getByTestId("frame-inspect").click();
+  await reloaded;
+  await expect(frame.locator("#status")).toContainText("buttons rendered");
+  await frame.locator(".mock-paypal-button").click();
+  await expect(frame.locator("#status")).toContainText("order captured: COMPLETED");
+  const after = await waitForPanel(panel, (d) => (d.model.components[0]?.invocations.length ?? 0) >= 2);
+  expect(after.model.components[0].frameUrl).toContain("//127.0.0.1");
+  expect(after.model.embeddedFrames[0]).toMatchObject({ site: "http://127.0.0.1", inspected: true });
+  expect(after.model.uncapturedButtons).toBe(0);
+  await panel.getByTestId("tabbtn-timeline").click();
+  await expect(panel.getByTestId("callback-trace").first()).toContainText("Inside createOrder");
+
+  // And it can be switched off again from the same place.
+  const reloadedAgain = page.waitForEvent("load");
+  await panel.getByTestId("tabbtn-components").click();
+  await panel.getByTestId("frame-stop").click();
+  await reloadedAgain;
+  await waitForPanel(panel, (d) => d.model.embeddedFrames.length === 1 && !d.model.embeddedFrames[0].inspected && d.model.components.length === 0);
+});
+
 test("all six tabs render, with timeline, issues and exports", async () => {
   const { page, tabId } = await openInspected(h, "v5-client-order");
   await scenarios["v5-client-order"](page);
@@ -413,7 +448,8 @@ test("privacy: minimal permissions, and nothing is sent anywhere", async () => {
   // Across this whole test file, the browser only ever talked to the fixture server and to the
   // (mocked) PayPal SDK URLs that the fixture pages themselves load.
   // js.braintreegateway.com is the (mocked) Braintree script that the Braintree test page loads.
-  const allowed = new Set(["localhost", "www.paypal.com", "www.sandbox.paypal.com", "js.braintreegateway.com"]);
+  // 127.0.0.1 is the same fixture server, used as the "other hostname" by the cross-site frame test.
+  const allowed = new Set(["localhost", "127.0.0.1", "www.paypal.com", "www.sandbox.paypal.com", "js.braintreegateway.com"]);
   expect(requestedHosts.has("localhost")).toBe(true);
   expect([...requestedHosts].filter((host) => !allowed.has(host))).toEqual([]);
 });

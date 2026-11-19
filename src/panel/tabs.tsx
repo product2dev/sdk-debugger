@@ -26,6 +26,8 @@ export interface ViewProps {
   focus: Focus;
   go: (tab: TabId, focus?: Focus) => void;
   runStatic: () => void;
+  /** Starts or stops inspecting an embedded frame's site; resolves with an error message on failure. */
+  inspectSite: (site: string, on: boolean) => Promise<string | undefined>;
 }
 
 const SEVERITY_LABEL: Record<Severity, string> = { error: "Error", warning: "Warning", info: "Info" };
@@ -525,18 +527,85 @@ function ComponentCard({ component, props }: { component: ComponentModel; props:
   );
 }
 
+/**
+ * Says when checkout may live somewhere the extension is not looking: an embedded frame from
+ * another site, or a PayPal button that was on the page without being seen created.
+ */
+export function FrameNotice({ props }: { props: ViewProps }) {
+  const { model, inspectSite } = props;
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const hasButtons = model.components.some((c) => c.api === "Buttons");
+  const frames = model.embeddedFrames;
+  const open = frames.filter((f) => !f.inspected);
+  const watched = frames.filter((f) => f.inspected);
+  if (frames.length === 0 && model.uncapturedButtons === 0) return null;
+  const act = async (site: string, on: boolean) => {
+    setBusy(site);
+    setError("");
+    const failed = await inspectSite(site, on);
+    setBusy("");
+    if (failed) setError(failed);
+  };
+  const row = (f: (typeof frames)[number]) => (
+    <div class="frame-row" data-testid="frame-site">
+      <span class="mono">{f.site}</span>
+      {f.related && <Badge kind="info">same company domain</Badge>}
+      {f.inspected ? (
+        <button class="btn" disabled={busy !== ""} onClick={() => act(f.site, false)} data-testid="frame-stop">
+          Stop inspecting
+        </button>
+      ) : (
+        <button class="btn primary" disabled={busy !== ""} onClick={() => act(f.site, true)} data-testid="frame-inspect">
+          {busy === f.site ? "Enabling…" : "Inspect this frame too"}
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <div class={"alert " + (!hasButtons && open.length > 0 ? "warning" : "info")} data-testid="frame-notice">
+      {model.uncapturedButtons > 0 && (
+        <p data-testid="uncaptured-buttons">
+          A PayPal button is on the page, but the extension did not see it being created, so its callbacks were not recorded. Reload the page with DevTools open; if it still is not captured, the button was
+          created in a way the inspector does not hook yet.
+        </p>
+      )}
+      {open.length > 0 && (
+        <>
+          <p>
+            {hasButtons
+              ? "This page also embeds frames from other sites that are not being inspected."
+              : "No PayPal button was captured, and this page embeds frames from other sites that are not being inspected. If the PayPal button is inside one of them, its createOrder and other callbacks run in that frame."}{" "}
+            Inspecting a frame asks Chrome for access to that one site and reloads the page.
+          </p>
+          {open.map(row)}
+        </>
+      )}
+      {watched.length > 0 && (
+        <>
+          <p class="muted">Embedded frames being inspected:</p>
+          {watched.map(row)}
+        </>
+      )}
+      {error && <p class="bad">{error}</p>}
+    </div>
+  );
+}
+
 export function ComponentsTab(props: ViewProps) {
   const { model } = props;
   const elements = model.domElements;
   if (model.components.length === 0 && elements.length === 0) {
     return (
       <div class="tab-body">
+        <FrameNotice props={props} />
         <p class="empty">No PayPal component has been created on this page yet.</p>
       </div>
     );
   }
   return (
     <div class="tab-body" data-testid="tab-components">
+      <FrameNotice props={props} />
       {model.components.map((c) => (
         <ComponentCard key={c.uid} component={c} props={props} />
       ))}
@@ -779,7 +848,18 @@ function attemptSteps(a: CheckoutAttempt): AttemptStep[] {
 /** Each run through checkout, from click to outcome, with how far the buyer got. */
 function CheckoutAttempts({ props }: { props: ViewProps }) {
   const { model, go } = props;
-  if (model.attempts.length === 0) return null;
+  if (model.attempts.length === 0) {
+    if (!model.detected) return null;
+    return (
+      <div data-testid="no-attempts">
+        <h2 class="group-title">Checkout attempts</h2>
+        <p class="hint">
+          None yet. An attempt appears when a PayPal button that the extension captured is clicked{model.components.some((c) => c.api === "Buttons") ? "." : " — and no Buttons component has been captured on this page (see the Components tab)."}
+        </p>
+        <FrameNotice props={props} />
+      </div>
+    );
+  }
   return (
     <div data-testid="attempts">
       <h2 class="group-title">Checkout attempts</h2>

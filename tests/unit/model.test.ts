@@ -323,3 +323,26 @@ describe("reports", () => {
     expect(visibleTarget("#x").exists).toBe(true);
   });
 });
+
+describe("embedded frames", () => {
+  it("lists the sites the page embeds, related ones first, and whether they are inspected", () => {
+    const log = new Log("https://www.shop.example.com/cart");
+    log.script("https://www.paypal.com/sdk/js?client-id=test&components=messages");
+    (log as any).push({ type: "frame-evidence", sites: [{ site: "https://ads.tracker.net", count: 2 }, { site: "https://payments.shop.example.com", count: 1 }], paypalButtons: 0 });
+    const model = log.model();
+    expect(model.embeddedFrames).toEqual([
+      { site: "https://payments.shop.example.com", count: 1, inspected: false, related: true },
+      { site: "https://ads.tracker.net", count: 2, inspected: false, related: false },
+    ]);
+    expect(model.uncapturedButtons).toBe(0);
+  });
+
+  it("counts PayPal button frames that no captured Buttons component accounts for", () => {
+    const log = new Log("https://www.shop.example.com/cart");
+    log.script("https://www.paypal.com/sdk/js?client-id=test");
+    (log as any).push({ type: "frame-evidence", sites: [], paypalButtons: 1 });
+    expect(log.model().uncapturedButtons).toBe(1);
+    log.component("Buttons", {});
+    expect(log.model().uncapturedButtons).toBe(0);
+  });
+});

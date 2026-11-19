@@ -559,6 +559,54 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
     }
   }
 
+  // Iframes come and go (a cart drawer, a checkout step), so this is looked at again every few
+  // seconds for a while. Reading only: nothing in the page is touched.
+  let frameSignature = "";
+  let frameScans = 0;
+  let frameTimer = false;
+  function scanFrames(ctx: HookContext): void {
+    try {
+      const own = win.location.hostname;
+      const counts = new Map<string, number>();
+      let paypalButtons = 0;
+      for (const el of Array.from(win.document.querySelectorAll("iframe"))) {
+        const frame = el as HTMLIFrameElement;
+        if (/^__zoid__paypal_buttons/.test(frame.name) || frame.parentElement?.classList.contains("paypal-buttons")) {
+          paypalButtons++;
+          continue;
+        }
+        let url: URL;
+        try {
+          url = new URL(frame.src);
+        } catch {
+          continue;
+        }
+        if (!/^https?:$/.test(url.protocol) || url.hostname === own) continue;
+        if (/(^|\.)(paypal\.com|paypalobjects\.com)$/i.test(url.hostname)) continue;
+        // Tracking pixels and hidden helper frames are not where a checkout button lives.
+        const rect = frame.getBoundingClientRect();
+        if (rect.width < 100 || rect.height < 25) continue;
+        const site = `${url.protocol}//${url.hostname}`;
+        counts.set(site, (counts.get(site) ?? 0) + 1);
+      }
+      const sites = Array.from(counts, ([site, count]) => ({ site, count })).sort((a, b) => a.site.localeCompare(b.site)).slice(0, 20);
+      const signature = JSON.stringify([sites, paypalButtons]);
+      if (signature !== frameSignature && (frameSignature !== "" || sites.length > 0 || paypalButtons > 0)) {
+        frameSignature = signature;
+        ctx.emit({ type: "frame-evidence", sites, paypalButtons });
+      }
+    } catch {
+      /* ignore */
+    }
+    if (!frameTimer && frameScans++ < 200) {
+      frameTimer = true;
+      win.setTimeout(() => {
+        frameTimer = false;
+        scanFrames(ctx);
+      }, 3000);
+    }
+  }
+
   function scanEnvironment(ctx: HookContext): void {
     if (!sawSdk) return;
     const report = (env: "sandbox" | "production", source: string) => {
@@ -715,6 +763,7 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
       watchCheckoutWindow(ctx);
       scanDom(ctx);
       scanEnvironment(ctx);
+      scanFrames(ctx);
     },
   };
 }

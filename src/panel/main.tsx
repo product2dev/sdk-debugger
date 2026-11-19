@@ -9,6 +9,7 @@ import { prettyPrint } from "../analysis/pretty";
 import { runStaticAnalysis, type StaticResult } from "./static-runner";
 import { CodeTab, ComponentsTab, IssuesTab, SdkLoadTab, SummaryTab, TimelineTab, type Focus, type TabId, type ViewProps } from "./tabs";
 import { copyText, downloadText } from "./ui";
+import { originPattern } from "../shared/site";
 
 const inDevtools = typeof chrome !== "undefined" && !!chrome.devtools?.inspectedWindow;
 const tabId: number | undefined = inDevtools
@@ -215,7 +216,22 @@ function App() {
     };
   });
 
-  const props: ViewProps = { model, issues, staticResult, staticBusy, raw, focus, go, runStatic };
+  // Start (or stop) inspecting an embedded frame's site. Asks Chrome for access to that one site.
+  const inspectSite = async (site: string, on: boolean): Promise<string | undefined> => {
+    if (tabId === undefined) return "No tab to act on.";
+    try {
+      if (on) {
+        const origins = [originPattern(site)];
+        const granted = (await chrome.permissions.contains({ origins })) || (await chrome.permissions.request({ origins }));
+        if (!granted) return "Permission was not granted, so nothing changed.";
+      }
+      await chrome.runtime.sendMessage(on ? { type: "enable", origin: site, tabId } : { type: "disable", origin: site, tabId });
+      return undefined;
+    } catch (err) {
+      return `Could not change this from the panel: ${String((err as Error)?.message ?? err)}`;
+    }
+  };
+  const props: ViewProps = { model, issues, staticResult, staticBusy, raw, focus, go, runStatic, inspectSite };
 
   if (tabId === undefined) {
     return <div class="empty-state">Open this panel from Chrome DevTools.</div>;

@@ -44,5 +44,10 @@
     "entry": null,
     "sourceMap": "none",
     "description": "v5 checkout embedded in a same-site iframe"
+  },
+  "iframe-cross-site": {
+    "entry": null,
+    "sourceMap": "none",
+    "description": "The checkout is an iframe served from a different hostname."
   }
 }

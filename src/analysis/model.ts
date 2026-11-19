@@ -8,6 +8,7 @@ import type {
   TargetInfo,
 } from "../shared/events";
 import { isMarker, isPlainSerialized } from "../shared/serialize";
+import { siteKey } from "../shared/site";
 import { parseSdkUrl, type ParsedSdkUrl } from "../detectors/paypal/sdk-url";
 
 /**
@@ -45,6 +46,23 @@ export interface CallbackDef {
   truncated: boolean;
   /** The function is a forwarding wrapper (e.g. react-paypal-js proxies props), not merchant logic. */
   looksLikeProxy: boolean;
+}
+
+/** Rough registrable domain: `payments.shop.com` → `shop.com`, `pay.shop.co.uk` → `shop.co.uk`. */
+function baseDomain(site: string): string {
+  const labels = site.replace(/^https?:\/\//, "").split(".");
+  if (labels.length <= 2) return labels.join(".");
+  const n = labels[labels.length - 1].length === 2 && labels[labels.length - 2].length <= 3 ? 3 : 2;
+  return labels.slice(-n).join(".");
+}
+
+export interface EmbeddedFrameSite {
+  site: string;
+  count: number;
+  /** Events were received from a document on this site, so it is being inspected. */
+  inspected: boolean;
+  /** Shares the page's registrable domain (`payments.shop.com` on `www.shop.com`). */
+  related: boolean;
 }
 
 export interface NetworkCall {
@@ -208,6 +226,10 @@ export interface Model {
   domElements: { kind: "message-attr" | "web-component"; tag: string; attrs: Record<string, string>; target: TargetInfo; t: number }[];
   envEvidence: { env: "sandbox" | "production"; source: string }[];
   /** Other libraries on the page that can load the SDK for the merchant (Braintree). */
+  /** Sites of iframes embedded in the page (other than PayPal's own), and whether they are inspected. */
+  embeddedFrames: EmbeddedFrameSite[];
+  /** PayPal button frames present in inspected documents that no captured Buttons component accounts for. */
+  uncapturedButtons: number;
   loaders: { library: "braintree-web"; version?: string; paypalCheckout: boolean; source: string }[];
   env: "sandbox" | "production" | "unknown";
   envReason: string;
@@ -293,6 +315,8 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     domElements: [],
     envEvidence: [],
     loaders: [],
+    embeddedFrames: [],
+    uncapturedButtons: 0,
     checkoutWindows: [],
     paypalPages: [],
     attempts: [],
@@ -347,6 +371,7 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     });
   }
 
+  const frameEvidence = new Map<number, { sites: { site: string; count: number }[]; paypalButtons: number }>();
   for (const e of sorted) {
     const key = (id: number | string) => `${e.frameId}:${id}`;
     switch (e.type) {
@@ -607,6 +632,10 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
         });
         break;
       }
+      case "frame-evidence": {
+        frameEvidence.set(e.frameId, { sites: e.sites, paypalButtons: e.paypalButtons });
+        break;
+      }
       case "env-evidence": {
         model.envEvidence.push({ env: e.env, source: e.source });
         break;
@@ -685,6 +714,26 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
   } else if (model.loads.length) {
     model.envReason = "a real client ID is used and nothing on the page shows which environment it belongs to yet";
   }
+
+  // Embedded frames: which sites the page embeds, and which of them are being inspected.
+  const inspectedSites = new Set<string>();
+  for (const e of sorted) {
+    const site = siteKey(e.frameUrl);
+    if (site) inspectedSites.add(site);
+  }
+  const pageSite = siteKey(pageUrl) ?? "";
+  const frameSites = new Map<string, number>();
+  for (const [frameId, evidence] of frameEvidence) {
+    for (const s of evidence.sites) frameSites.set(s.site, Math.max(frameSites.get(s.site) ?? 0, s.count));
+    const captured = model.components.filter((c) => c.frameId === frameId && c.api === "Buttons").length;
+    model.uncapturedButtons += Math.max(0, evidence.paypalButtons - captured);
+  }
+  model.embeddedFrames = Array.from(frameSites, ([site, count]) => ({
+    site,
+    count,
+    inspected: inspectedSites.has(site),
+    related: !!pageSite && baseDomain(site) === baseDomain(pageSite),
+  })).sort((a, b) => Number(b.related) - Number(a.related) || a.site.localeCompare(b.site));
 
   model.attempts = buildAttempts(model);
 

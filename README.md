@@ -161,9 +161,13 @@ The merchant's checkout must behave identically, so:
   the server does with PayPal.
 - **Anything that ran before the inspector was enabled is missed** — which is why enabling reloads
   the tab. Turning it off also reloads.
-- **Only the enabled site's own frames are instrumented.** A checkout in an iframe on another
-  hostname needs that site enabled too. PayPal's own iframes (the buttons, card fields) are never
-  instrumented.
+- **Only enabled sites' frames are instrumented.** A checkout in an iframe on another hostname
+  (a payments subdomain, say) is not seen until that site is enabled too. The panel notices this:
+  when the page embeds visible frames from other sites, the Components and Timeline tabs list
+  them with an **Inspect this frame too** button, which asks Chrome for access to that one site
+  and reloads the page (and a **Stop inspecting** button to undo it). It also says when a PayPal
+  button is on the page but was not seen being created. PayPal's own iframes (the buttons, card
+  fields) are never instrumented.
 - **Wrapper libraries hide callback sources.** `react-paypal-js` gives the SDK small forwarding
   functions, so the runtime source of `createOrder` is the forwarder. The panel says so and points
   at the likely merchant code from static analysis.
