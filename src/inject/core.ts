@@ -1078,11 +1078,26 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
       } catch {
         /* ignore */
       }
+      // The browser's own record of the download (read-only).
+      let fetchStartPt: number | undefined;
+      let responseEndPt: number | undefined;
+      try {
+        const entries = perf.getEntriesByName(observed.src, "resource") as PerformanceResourceTiming[];
+        const entry = entries[entries.length - 1];
+        if (entry) {
+          fetchStartPt = round(entry.startTime);
+          if (entry.responseEnd > 0) responseEndPt = round(entry.responseEnd);
+        }
+      } catch {
+        /* ignore */
+      }
       ctx.emit({
         type: "sdk-script-loaded",
         scriptId: observed.scriptId,
         ok,
         durationMs: round(perf.now() - observed.startedAt),
+        fetchStartPt,
+        responseEndPt,
       });
     } catch {
       /* ignore */

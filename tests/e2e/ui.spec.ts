@@ -218,10 +218,17 @@ test("all six tabs render, with timeline, issues and exports", async () => {
   await panel.getByTestId("tabbtn-timeline").click();
   const rows = await panel.locator("table.timeline tbody tr").evaluateAll((trs) => trs.map((tr) => ({ ms: Number(tr.children[0].textContent), text: tr.children[2].textContent ?? "" })));
   expect(rows.map((r) => r.ms)).toEqual([...rows.map((r) => r.ms)].sort((a, b) => a - b));
-  const order = ["SDK script found in HTML (v5)", "SDK script loaded", "paypal.Buttons() → Buttons #1", "Buttons #1.render()", "createOrder called", "actions.order.create()", "createOrder resolved", "onApprove called", "actions.order.capture()", "onApprove resolved"];
+  const order = ["Page started loading", "SDK script found in HTML (v5)", "SDK script finished running", "paypal.Buttons() → Buttons #1", "Buttons #1.render()", "createOrder called", "actions.order.create()", "createOrder resolved", "onApprove called", "actions.order.capture()", "onApprove resolved"];
   let cursor = 0;
   for (const row of rows) if (cursor < order.length && row.text.includes(order[cursor])) cursor++;
   expect(cursor).toBe(order.length);
+  // Offsets count from the start of the page load, and the SDK's download is on the timeline.
+  expect(rows[0]).toEqual({ ms: 0, text: expect.stringContaining("Page started loading") });
+  expect(rows.some((r) => r.text.includes("SDK script download started"))).toBe(true);
+  expect(rows.some((r) => r.text.includes("SDK script downloaded"))).toBe(true);
+  const timing = await panel.getByTestId("load-timing-row").first().locator("td").allInnerTexts();
+  expect(timing).toHaveLength(5);
+  for (const cell of timing.slice(1)) expect(cell).toMatch(/^\+\d/);
   // Filtering
   await panel.locator(".filter", { hasText: "Callback" }).locator("input").uncheck();
   await expect(panel.locator('table.timeline tr[data-kind="callback"]')).toHaveCount(0);

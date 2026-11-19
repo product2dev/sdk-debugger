@@ -539,6 +539,8 @@ export function ComponentsTab(props: ViewProps) {
 // ---------------------------------------------------------------------------------------------
 
 const KIND_LABEL: Record<TimelineItem["kind"], string> = {
+  page: "Page",
+  "sdk-download": "SDK",
   "sdk-script": "SDK",
   "sdk-loaded": "SDK",
   "sdk-global": "SDK",
@@ -551,6 +553,50 @@ const KIND_LABEL: Record<TimelineItem["kind"], string> = {
   dom: "DOM",
   note: "Note",
 };
+
+/** How long after the page started loading each step of an SDK script's load happened. */
+function LoadTiming({ model }: { model: Model }) {
+  const loads = model.loads.filter((l) => l.isTop);
+  if (!model.pageStartKnown || loads.length === 0) return null;
+  const at = (t: number | undefined) => (t === undefined ? <span class="muted">—</span> : `+${ms(Math.max(0, Math.round(t - model.startT)))}`);
+  return (
+    <div class="load-timing" data-testid="load-timing">
+      <h2 class="group-title">From page load to the SDK</h2>
+      <p class="hint">Time since the page started loading (navigation start).</p>
+      <table class="grid compact">
+        <thead>
+          <tr>
+            <th>SDK script</th>
+            <th class="num">Script tag reached</th>
+            <th class="num">Download started</th>
+            <th class="num">Downloaded</th>
+            <th class="num">Finished running</th>
+          </tr>
+        </thead>
+        <tbody>
+          {loads.map((load) => (
+            <tr data-testid="load-timing-row">
+              <td>
+                <span class="mono">{load.src.replace(/^https?:\/\//, "").split(/[?#]/)[0]}</span>{" "}
+                <span class="muted">
+                  {load.parsed.generation} · {load.insertedBy === "dynamic" ? "inserted by script" : "in the HTML"}
+                  {load.async ? " · async" : load.defer ? " · defer" : ""}
+                </span>
+              </td>
+              <td class="num mono" data-testid="tag-reached">{at(load.t)}</td>
+              <td class="num mono">{at(load.fetchStartT)}</td>
+              <td class="num mono">
+                {at(load.responseEndT)}
+                {load.fetchStartT !== undefined && load.responseEndT !== undefined && <span class="muted"> ({ms(Math.round(load.responseEndT - load.fetchStartT))})</span>}
+              </td>
+              <td class="num mono">{load.loaded === false ? <span class="bad">failed</span> : at(load.loadedT)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export function TimelineTab({ model, go }: ViewProps) {
   const groups = useMemo(() => Array.from(new Set(model.timeline.map((t) => KIND_LABEL[t.kind]))), [model.timeline]);
@@ -565,6 +611,7 @@ export function TimelineTab({ model, go }: ViewProps) {
   }
   return (
     <div class="tab-body" data-testid="tab-timeline">
+      <LoadTiming model={model} />
       <div class="filters">
         {groups.map((g) => (
           <label class="filter">
@@ -580,7 +627,7 @@ export function TimelineTab({ model, go }: ViewProps) {
       <table class="grid timeline">
         <thead>
           <tr>
-            <th class="num">+ms</th>
+            <th class="num" title={model.pageStartKnown ? "Milliseconds since the page started loading" : "Milliseconds since the first captured event"}>+ms</th>
             <th>Type</th>
             <th>Event</th>
             <th class="num">Took</th>

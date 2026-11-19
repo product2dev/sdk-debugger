@@ -33,7 +33,8 @@ describe("buildModel", () => {
     expect(approve.actionCalls.map((a) => a.path)).toEqual(["order.capture"]);
 
     const titles = model.timeline.map((t) => t.title);
-    expect(titles[0]).toContain("SDK script found in HTML (v5)");
+    expect(titles[0]).toBe("Page started loading");
+    expect(titles[1]).toContain("SDK script found in HTML (v5)");
     expect(titles).toContain("paypal.Buttons() → Buttons #1");
     expect(titles).toContain("Buttons #1 → createOrder called");
     expect(titles).toContain("POST /api/orders → 201");
@@ -41,6 +42,28 @@ describe("buildModel", () => {
     const offsets = model.timeline.map((t) => t.offsetMs);
     expect(offsets).toEqual([...offsets].sort((a, b) => a - b));
     expect(offsets[0]).toBe(0);
+  });
+
+  it("measures the timeline from the start of the page load and places the SDK download on it", () => {
+    const base = 1_700_000_000_000;
+    const ev = (pt: number, rest: Record<string, unknown>) => ({ seq: pt, t: base + pt, pt, detector: "paypal", frameUrl: "https://shop.example.com/", isTop: true, frameId: 0, ...rest });
+    const model = buildModel(
+      [
+        ev(400, { type: "sdk-script", scriptId: 1, src: `${SDK}?client-id=test`, attrs: {}, insertedBy: "parser", async: false, defer: false, inHead: true }),
+        ev(650, { type: "sdk-script-loaded", scriptId: 1, ok: true, durationMs: 250, fetchStartPt: 380, responseEndPt: 600 }),
+      ] as any,
+      "https://shop.example.com/",
+    );
+    expect(model.pageStartKnown).toBe(true);
+    expect(model.startT).toBe(base);
+    expect(model.timeline.map((t) => [t.offsetMs, t.title, t.durationMs])).toEqual([
+      [0, "Page started loading", undefined],
+      [380, "SDK script download started", undefined],
+      [400, "SDK script found in HTML (v5)", undefined],
+      [600, "SDK script downloaded", 220],
+      [650, "SDK script finished running", 250],
+    ]);
+    expect(model.loads[0]).toMatchObject({ t: base + 400, fetchStartT: base + 380, responseEndT: base + 600, loadedT: base + 650 });
   });
 
   it("counts repeated components and keeps frames apart", () => {

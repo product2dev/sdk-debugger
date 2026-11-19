@@ -80,6 +80,12 @@ export interface SdkScriptLoadedEvent extends BaseEvent {
   scriptId: number;
   ok: boolean;
   durationMs?: number;
+  /**
+   * From the browser's Resource Timing entry for the script, as performance.now() values in the
+   * emitting frame: when the download started and when the last byte arrived.
+   */
+  fetchStartPt?: number;
+  responseEndPt?: number;
 }
 
 export interface SdkGlobalEvent extends BaseEvent {

@@ -30,6 +30,11 @@ export interface SdkLoad {
   t: number;
   loaded?: boolean;
   loadMs?: number;
+  /** Epoch ms: when the script finished loading and executing (its `load` event). */
+  loadedT?: number;
+  /** Epoch ms, from Resource Timing: download start and end. */
+  fetchStartT?: number;
+  responseEndT?: number;
   parsed: ParsedSdkUrl;
 }
 
@@ -119,9 +124,11 @@ export interface ComponentModel {
 
 export interface TimelineItem {
   t: number;
-  /** Milliseconds since the first captured event. */
+  /** Milliseconds since the page started loading (or since the first captured event when that is unknown). */
   offsetMs: number;
   kind:
+    | "page"
+    | "sdk-download"
     | "sdk-script"
     | "sdk-loaded"
     | "sdk-global"
@@ -144,7 +151,10 @@ export interface TimelineItem {
 export interface Model {
   pageUrl: string;
   detected: boolean;
+  /** Epoch ms that timeline offsets are measured from. */
   startT: number;
+  /** True when `startT` is the start of the page's navigation rather than the first captured event. */
+  pageStartKnown: boolean;
   loads: SdkLoad[];
   globals: { namespace: string; generation: Generation; version?: string; keys: string[]; t: number; frameId: number }[];
   components: ComponentModel[];
@@ -214,10 +224,17 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     .map((e) => ({ ...e, frameId: e.frameId ?? 0 }))
     .sort((a, b) => a.t - b.t || a.frameId - b.frameId || a.seq - b.seq);
 
+  // Every event carries both wall-clock time and performance.now(), which counts from the start of
+  // the navigation: their difference is when the top-level page started loading.
+  const firstTop = sorted.find((e) => e.isTop && Number.isFinite(e.pt) && e.pt >= 0);
+  const navStart = firstTop ? firstTop.t - firstTop.pt : undefined;
+  const pageStartKnown = navStart !== undefined && sorted.length > 0 && navStart <= sorted[0].t;
+
   const model: Model = {
     pageUrl,
     detected: false,
-    startT: sorted.length ? sorted[0].t : 0,
+    startT: pageStartKnown ? navStart! : sorted.length ? sorted[0].t : 0,
+    pageStartKnown,
     loads: [],
     globals: [],
     components: [],
@@ -242,6 +259,9 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
   const offset = (t: number) => Math.max(0, Math.round(t - model.startT));
   const push = (e: StoredEvent, item: Omit<TimelineItem, "t" | "offsetMs" | "frameId">) =>
     model.timeline.push({ ...item, t: e.t, offsetMs: offset(e.t), frameId: e.frameId });
+  const pushAt = (t: number, frameId: number, item: Omit<TimelineItem, "t" | "offsetMs" | "frameId">) =>
+    model.timeline.push({ ...item, t, offsetMs: offset(t), frameId });
+  if (pageStartKnown) pushAt(model.startT, 0, { kind: "page", title: "Page started loading", detail: pageUrl });
 
   // Components first: a request can be attributed to a component after the fact (carrying its own,
   // earlier, timestamp), so it may sort before the event that created the component.
@@ -305,10 +325,26 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
         if (load) {
           load.loaded = e.ok;
           load.loadMs = e.durationMs;
+          load.loadedT = e.t;
+          // Resource Timing values count from the start of the emitting frame's navigation.
+          const frameStart = e.t - e.pt;
+          if (e.fetchStartPt !== undefined) {
+            load.fetchStartT = frameStart + e.fetchStartPt;
+            pushAt(load.fetchStartT, e.frameId, { kind: "sdk-download", title: "SDK script download started", detail: load.src });
+          }
+          if (e.responseEndPt !== undefined) {
+            load.responseEndT = frameStart + e.responseEndPt;
+            pushAt(load.responseEndT, e.frameId, {
+              kind: "sdk-download",
+              title: "SDK script downloaded",
+              detail: load.src,
+              durationMs: e.fetchStartPt !== undefined ? Math.round(e.responseEndPt - e.fetchStartPt) : undefined,
+            });
+          }
         }
         push(e, {
           kind: "sdk-loaded",
-          title: e.ok ? "SDK script loaded" : "SDK script failed to load",
+          title: e.ok ? "SDK script finished running" : "SDK script failed to load",
           level: e.ok ? undefined : "error",
           durationMs: e.durationMs,
           detail: load?.src,
@@ -557,6 +593,8 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     model.envReason = "a real client ID is used and nothing on the page shows which environment it belongs to yet";
   }
 
+  // Download times come from the browser's records and predate the event that reported them.
+  model.timeline.sort((a, b) => a.t - b.t);
   return model;
 }
 
