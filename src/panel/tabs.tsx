@@ -5,7 +5,7 @@ import { getDetector } from "../detectors/registry";
 import { countIssues } from "../analysis/lint";
 import { renders, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
 import type { StaticFinding } from "../analysis/static";
-import { annotateCode } from "../analysis/annotate";
+import { annotateCode, knownCallsFor } from "../analysis/annotate";
 import { displayClientId } from "../analysis/report";
 import { getPath, isMarker, isPlainSerialized } from "../shared/serialize";
 import { formatFrame } from "../shared/stack";
@@ -730,17 +730,46 @@ function UnlocatedComponentCard({ component, props }: { component: ComponentMode
   );
 }
 
+/** A pattern that finds a static match (`prop:createOrder`, `call:Buttons`…) in displayed code. */
+function chipPattern(kind: string, label: string): string | undefined {
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const word = (s: string) => `(?<![\\w$])${esc(s)}(?![\\w$])`;
+  const [type, name = ""] = [kind.slice(0, kind.indexOf(":")), kind.slice(kind.indexOf(":") + 1)];
+  switch (type) {
+    case "call":
+      return name.split(".").map(word).join("\\s*\\.\\s*") + "\\s*\\(";
+    case "client-order":
+      return name.split(".").map(word).join("\\s*\\.\\s*");
+    case "prop":
+    case "ref":
+      return word(name);
+    case "string": {
+      const inner = label.replace(/^["`]|["`]$/g, "").slice(0, 30);
+      return inner ? esc(inner) : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewProps }) {
   const { focus, go, model, issues } = props;
   const focused = focus?.type === "finding" && focus.id === finding.id;
   const ref = useFocus(focused);
   const hasOriginal = !!finding.original?.snippet;
   const [view, setView] = useState<"original" | "bundle">(hasOriginal ? "original" : "bundle");
-  const labels = Array.from(new Set(finding.matches.map((m) => m.label)));
+  const chips = Array.from(new Map(finding.matches.map((m) => [m.label, m])).values());
+  const [reveal, setReveal] = useState<{ pattern: string; n: number } | null>(null);
   const components = (finding.runtimeComponentUids ?? []).map((uid) => model.components.find((c) => c.uid === uid)).filter(Boolean) as ComponentModel[];
   // Code that was not seen running can still be matched to a component by the callbacks it defines.
   const annotateWith = components.length > 0 ? components : finding.library ? [] : model.components;
   const annotate = useMemo(() => (annotateWith.length ? (text: string) => annotateCode(text, annotateWith) : undefined), [model, finding.id]);
+  // The bundle view is the analysed code re-formatted, so calls can also be matched by position.
+  const annotateBundle = useMemo(() => {
+    if (!annotateWith.length) return undefined;
+    const knownCalls = components.length ? knownCallsFor(finding, components) : [];
+    return (text: string) => annotateCode(text, annotateWith, { knownCalls });
+  }, [model, finding.id]);
   return (
     <div class={`card${focused ? " focused" : ""}`} ref={ref} data-testid="finding-card">
       <div class="card-head">
@@ -759,9 +788,21 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
       </div>
       <CodeIssues issues={issuesFor(issues, finding.id, finding.runtimeComponentUids ?? [])} go={go} />
       <div class="chips">
-        {labels.slice(0, 14).map((l) => (
-          <span class="chip static">{l}</span>
-        ))}
+        {chips.slice(0, 14).map((m) => {
+          const pattern = chipPattern(m.kind, m.label);
+          if (!pattern) return <span class="chip static">{m.label}</span>;
+          return (
+            <button
+              type="button"
+              class={`chip static clickable${reveal?.pattern === pattern ? " on" : ""}`}
+              title="Show this in the code below (click again for the next one)"
+              data-testid="match-chip"
+              onClick={() => setReveal({ pattern, n: reveal?.pattern === pattern ? reveal.n + 1 : 0 })}
+            >
+              {m.label}
+            </button>
+          );
+        })}
       </div>
       <div class="kv">
         <span class="muted">Bundle</span>
@@ -786,9 +827,9 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
         </div>
       )}
       {view === "original" && finding.original?.snippet ? (
-        <CodeBlock code={finding.original.snippet.lines.join("\n")} startLine={finding.original.snippet.startLine} testId="finding-code" annotate={annotate} />
+        <CodeBlock code={finding.original.snippet.lines.join("\n")} startLine={finding.original.snippet.startLine} testId="finding-code" annotate={annotate} explainEmpty={components.length > 0} reveal={reveal} />
       ) : (
-        <CodeBlock code={finding.pretty ?? finding.code} pretty={!finding.pretty} testId="finding-code" annotate={annotate} />
+        <CodeBlock code={finding.pretty ?? finding.code} pretty={!finding.pretty} testId="finding-code" annotate={annotateBundle} explainEmpty={components.length > 0} reveal={reveal} />
       )}
       <CallbackSources components={components} />
     </div>

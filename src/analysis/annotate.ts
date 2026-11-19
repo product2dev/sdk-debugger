@@ -1,7 +1,8 @@
 import type { Serialized } from "../shared/events";
 import { isMarker, isPlainSerialized } from "../shared/serialize";
 import { renders, type ComponentModel, type Invocation } from "./model";
-import { parseProgram } from "./static";
+import { findingContainsFrame, parseProgram, type StaticFinding } from "./static";
+import type { Frame } from "../shared/events";
 
 /**
  * Connects a piece of displayed code to what was recorded at runtime: marks where each SDK callback
@@ -132,9 +133,46 @@ function callbackTip(info: CallbackInfo): string {
   return `${head}\nCalled ${n} time${n === 1 ? "" : "s"}. Last call ${describeOutcome(last)}`;
 }
 
+/** A call in the code that is known, from a runtime stack frame, to be a particular SDK call. */
+export interface KnownCall {
+  /** Position of the call among all calls in the code, in walk order (see `callIndexAt`). */
+  callIndex: number;
+  /** How many calls the code has; the mapping is only trusted when the displayed text has as many. */
+  totalCalls: number;
+  component: ComponentModel;
+  /** `create` for the call that made the component, otherwise the method name (`render`). */
+  kind: "create" | "render";
+}
+
 export interface AnnotateOptions {
   /** The text is the source of this one callback (as the SDK received it), not surrounding code. */
   rootCallback?: string;
+  /** Calls identified by position rather than by name: works however the code names the SDK. */
+  knownCalls?: KnownCall[];
+}
+
+const isCall = (node: Node) => node.type === "CallExpression" || node.type === "NewExpression";
+
+/**
+ * Finds the call at a character offset (as reported by a stack frame) and returns its index among
+ * all calls in the code. Formatting keeps calls in the same order, so the index identifies the same
+ * call in the pretty-printed text.
+ */
+export function callIndexAt(code: string, offset: number): { callIndex: number; totalCalls: number } | undefined {
+  const parsed = parseProgram(code);
+  if (!parsed) return undefined;
+  let index = -1;
+  let best: { node: Node; index: number } | undefined;
+  walk(parsed.ast as Node, (node) => {
+    if (!isCall(node)) return;
+    index++;
+    if (node.start <= offset && offset < node.end && (!best || node.end - node.start <= best.node.end - best.node.start)) {
+      // The frame points into the callee (`a.b` of `a.b(…)`), not into the arguments.
+      const callee = node.callee as Node | undefined;
+      if (!callee || offset < callee.end + 1) best = { node, index };
+    }
+  });
+  return best ? { callIndex: best.index, totalCalls: index + 1 } : undefined;
 }
 
 export function annotateCode(text: string, components: ComponentModel[], options: AnnotateOptions = {}): CodeAnnotations {
@@ -242,13 +280,69 @@ export function annotateCode(text: string, components: ComponentModel[], options
       }
     };
     (fn.params ?? []).forEach((param: Node, i: number) => bind(param, `${ordinal(i)} argument of ${info.name}`, () => last?.args[i]));
+    // `return`: what the callback handed back to the SDK on its last call.
+    if (last) {
+      const visitReturns = (node: Node, depth = 0) => {
+        if (depth > 200) return;
+        for (const child of children(node)) {
+          if (FUNCTION_TYPES.has(child.type)) continue; // a nested function's returns are its own
+          if (child.type === "ReturnStatement" && child.argument) {
+            add({ ...child, end: child.start + 6 }, "param", `return — what ${info.name} gave back to the SDK${calls > 1 ? ` (last of ${calls} calls)` : ""}
+Last call ${describeOutcome(last)}`);
+          }
+          visitReturns(child, depth + 1);
+        }
+      };
+      if (fn.body) visitReturns(fn.body);
+    }
     if (tips.size === 0) return;
-    walk(fn, (node, parent) => {
-      if (node.type !== "Identifier" || !tips.has(node.name)) return;
-      if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) return;
-      if (parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand && parent.value !== node) return;
-      add(node, "param", tips.get(node.name)!);
-    });
+    // A nested function that declares the same name (very common in minified code, where every
+    // function reuses `e`, `t`, `n`) has its own variable: the recorded value does not apply there.
+    const declaredNames = (pattern: Node | undefined, out: Set<string>) => {
+      if (!pattern) return;
+      if (pattern.type === "Identifier") out.add(pattern.name);
+      else if (pattern.type === "AssignmentPattern") declaredNames(pattern.left, out);
+      else if (pattern.type === "RestElement") declaredNames(pattern.argument, out);
+      else if (pattern.type === "ArrayPattern") for (const el of pattern.elements ?? []) declaredNames(el, out);
+      else if (pattern.type === "ObjectPattern") for (const prop of pattern.properties ?? []) declaredNames(prop.type === "Property" ? prop.value : prop.argument, out);
+    };
+    const localNames = (inner: Node): Set<string> => {
+      const names = new Set<string>();
+      for (const param of inner.params ?? []) declaredNames(param, names);
+      if (inner.id?.name && inner.type === "FunctionExpression") names.add(inner.id.name);
+      const scan = (node: Node, depth = 0) => {
+        if (depth > 200) return;
+        for (const child of children(node)) {
+          if (FUNCTION_TYPES.has(child.type)) {
+            if (child.type === "FunctionDeclaration" && child.id?.name) names.add(child.id.name);
+            continue;
+          }
+          if (child.type === "VariableDeclarator") declaredNames(child.id, names);
+          else if (child.type === "CatchClause") declaredNames(child.param, names);
+          scan(child, depth + 1);
+        }
+      };
+      if (inner.body) scan(inner.body);
+      return names;
+    };
+    const mark = (node: Node, parent: Node | undefined, active: Set<string>, depth: number) => {
+      if (depth > 400) return;
+      if (node !== fn && FUNCTION_TYPES.has(node.type)) {
+        const shadowed = localNames(node);
+        if (Array.from(active).some((name) => shadowed.has(name))) {
+          active = new Set(Array.from(active).filter((name) => !shadowed.has(name)));
+          if (active.size === 0) return;
+        }
+      }
+      if (node.type === "Identifier" && active.has(node.name)) {
+        const isMemberName = parent?.type === "MemberExpression" && parent.property === node && !parent.computed;
+        const isKey = parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand && parent.value !== node;
+        if (!isMemberName && !isKey) add(node, "param", tips.get(node.name)!);
+      }
+      for (const child of children(node)) mark(child, node, active, depth + 1);
+    };
+    // A parameter the callback itself re-declares (`var e`) is still that parameter.
+    mark(fn, undefined, new Set(tips.keys()), 0);
   };
 
   const markCallback = (key: Node, whole: Node, value: Node | undefined, info: CallbackInfo) => {
@@ -266,16 +360,36 @@ export function annotateCode(text: string, components: ComponentModel[], options
 
   const configTip = (key: string, value: Serialized, component: ComponentModel) =>
     `${key} — option passed to ${component.label}\n${formatValue(value)}`;
-  const annotateConfigObject = (object: Node, component: ComponentModel) => {
-    if (!isPlainSerialized(component.config)) return;
+  const annotateConfigObject = (object: Node, component: ComponentModel, config: Serialized = component.config, path = "") => {
+    if (!isPlainSerialized(config)) return;
     for (const prop of object.properties ?? []) {
       if (prop.type !== "Property" || prop.computed) continue;
       const key = keyName(prop.key);
-      if (!key || callbacks.has(key) || !(key in component.config)) continue;
-      const value = component.config[key];
+      if (!key || (!path && callbacks.has(key)) || !(key in config)) continue;
+      const value = config[key];
       if (isMarker(value, "fn")) continue;
-      add(prop.key, "config", configTip(key, value, component));
+      const tip = configTip(path + key, value, component);
+      add(prop.key, "config", tip);
+      const expr = prop.value as Node | undefined;
+      if (!expr || expr === prop.key) continue;
+      if (expr.type === "ObjectExpression") annotateConfigObject(expr, component, value, `${path}${key}.`);
+      // The variable or expression that supplied the value: `currency: c`, `amount: cart.total`.
+      else if (expr.type !== "Literal" && !FUNCTION_TYPES.has(expr.type) && expr.end - expr.start <= 120) add(expr, "config", tip);
     }
+  };
+  const annotateConfigArg = (arg: Node | undefined, component: ComponentModel) => {
+    if (!arg) return;
+    if (arg.type === "ObjectExpression") annotateConfigObject(arg, component);
+    else if (!FUNCTION_TYPES.has(arg.type) && arg.type !== "Literal" && arg.end - arg.start <= 120) {
+      add(arg, "config", `${text.slice(arg.start - shift, arg.end - shift)} — the options passed to ${component.label}\n${formatValue(component.config)}`);
+    }
+  };
+  const targetTip = (component: ComponentModel) => {
+    const call = renders(component)[0];
+    if (!call) return undefined;
+    const target = call.target;
+    const state = !target ? "" : !target.exists ? "not found in the page" : target.visible === false ? `found, but hidden (${target.hiddenReason ?? "not visible"})` : "found and visible";
+    return `render target of ${component.label}\n${target?.selector || formatValue(call.args[0])}${state ? `\n${state}` : ""}`;
   };
 
   const byApi = new Map<string, ComponentModel>();
@@ -289,6 +403,24 @@ export function annotateCode(text: string, components: ComponentModel[], options
       if (!root && FUNCTION_TYPES.has(node.type)) root = node;
     });
     if (info && root) annotateParams(root, info);
+  }
+
+  // Calls identified by position, when the displayed text has the same calls as the analysed code.
+  if (options.knownCalls?.length) {
+    const calls: Node[] = [];
+    walk(ast, (node) => {
+      if (isCall(node)) calls.push(node);
+    });
+    for (const known of options.knownCalls) {
+      if (calls.length !== known.totalCalls) continue;
+      const arg = calls[known.callIndex]?.arguments?.[0] as Node | undefined;
+      if (!arg) continue;
+      if (known.kind === "create") annotateConfigArg(arg, known.component);
+      else {
+        const tip = targetTip(known.component);
+        if (tip) add(arg, "target", tip);
+      }
+    }
   }
 
   walk(ast, (node) => {
@@ -324,17 +456,10 @@ export function annotateCode(text: string, components: ComponentModel[], options
         if (!name) break;
         const arg = node.arguments?.[0] as Node | undefined;
         const component = byApi.get(name);
-        if (component && arg) {
-          if (arg.type === "ObjectExpression") annotateConfigObject(arg, component);
-          else if (arg.type === "Identifier") {
-            add(arg, "config", `${arg.name} — the options passed to ${component.label}\n${formatValue(component.config)}`);
-          }
-        }
+        if (component && arg) annotateConfigArg(arg, component);
         if (name === "render" && rendered && arg) {
-          const call = renders(rendered)[0];
-          const target = call.target;
-          const state = !target ? "" : !target.exists ? "not found in the page" : target.visible === false ? `found, but hidden (${target.hiddenReason ?? "not visible"})` : "found and visible";
-          add(arg, "target", `render target of ${rendered.label}\n${target?.selector || formatValue(call.args[0])}${state ? `\n${state}` : ""}`);
+          const tip = targetTip(rendered);
+          if (tip) add(arg, "target", tip);
         }
         break;
       }
@@ -397,5 +522,45 @@ export function applyAnnotations(html: string, annotations: Annotation[]): strin
     }
   }
   if (open) out += "</span>";
+  return out;
+}
+
+/** Character offset inside a finding's code of the position a stack frame points at. */
+function frameOffset(finding: StaticFinding, frame: Frame): number | undefined {
+  if (!findingContainsFrame(finding, frame)) return undefined;
+  const lines = frame.line - finding.start.line;
+  if (lines === 0) return frame.col - finding.start.col;
+  let index = 0;
+  for (let i = 0; i < lines; i++) {
+    index = finding.code.indexOf("\n", index) + 1;
+    if (index === 0) return undefined;
+  }
+  return index + frame.col - 1;
+}
+
+/**
+ * Uses the stack frames recorded when components were created and rendered to pin down which calls
+ * in a finding's code those were — independent of what the (minified) code calls anything.
+ */
+export function knownCallsFor(finding: StaticFinding, components: ComponentModel[]): KnownCall[] {
+  const out: KnownCall[] = [];
+  const locate = (stack: Frame[], component: ComponentModel, kind: KnownCall["kind"]) => {
+    for (const frame of stack) {
+      const offset = frameOffset(finding, frame);
+      if (offset === undefined) continue;
+      const found = callIndexAt(finding.code, offset);
+      if (found) out.push({ ...found, component, kind });
+      return;
+    }
+  };
+  try {
+    for (const component of components) {
+      locate(component.stack, component, "create");
+      const render = renders(component)[0];
+      if (render) locate(render.stack, component, "render");
+    }
+  } catch {
+    /* positions are best-effort */
+  }
   return out;
 }

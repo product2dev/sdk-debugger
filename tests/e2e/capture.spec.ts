@@ -136,6 +136,11 @@ test("v5 Buttons with server-side create and capture", async () => {
   await code.locator(".ann-target").first().hover();
   await expect(code.getByTestId("value-tip")).toContainText("#paypal-button-container");
   await expect(panel.getByTestId("finding-card").getByTestId("code-callback")).toHaveCount(4);
+  // The match pills jump to where that name is in the code.
+  await panel.getByTestId("match-chip").filter({ hasText: "onApprove" }).click();
+  await expect(code.getByTestId("flash-band")).toHaveAttribute("data-line", "4");
+  await panel.getByTestId("match-chip").filter({ hasText: ".Buttons()" }).click();
+  await expect(code.getByTestId("flash-band")).toHaveAttribute("data-line", "1");
   await expect(panel.getByTestId("finding-original")).toContainText("src/v5-server/app.js:35");
   await expect(panel.getByTestId("finding-code")).toContainText("createOrder: createOrderOnServer");
   await expect(panel.getByTestId("to-component")).toContainText("Buttons #1");

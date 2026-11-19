@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import hljs from "highlight.js/lib/core";
 import javascript from "highlight.js/lib/languages/javascript";
-import { annotateCode, applyAnnotations, formatValue } from "../../src/analysis/annotate";
+import { annotateCode, applyAnnotations, callIndexAt, formatValue } from "../../src/analysis/annotate";
 import { Log, fn, visibleTarget } from "./helpers";
 
 hljs.registerLanguage("javascript", javascript);
@@ -63,7 +63,10 @@ describe("annotateCode", () => {
   it("attaches recorded arguments to callback parameters wherever they are used", () => {
     const { annotations } = annotateCode(CODE, model().components);
     const params = annotations.filter((a) => a.kind === "param");
-    expect(params.map(textOf)).toEqual(["data", "actions", "data", "actions", "err", "err"]);
+    expect(params.map(textOf)).toEqual(["return", "data", "actions", "return", "data", "actions", "err", "err"]);
+    expect(params[0].tip).toContain('createOrder gave back to the SDK\nLast call resolved with "ORDER-1"');
+    params.splice(3, 1);
+    params.splice(0, 1);
     expect(params[0].tip).toContain("1st argument of onApprove");
     expect(params[0].tip).toContain('"orderID": "ORDER-1"');
     expect(params[1].tip).toContain("ƒ redirect()");
@@ -75,10 +78,11 @@ describe("annotateCode", () => {
   it("attaches config values to option names, the options variable and the render target", () => {
     const { annotations } = annotateCode(CODE, model().components);
     const config = annotations.filter((a) => a.kind === "config");
-    expect(config.map(textOf)).toEqual(["style", "fundingSource", "options"]);
-    expect(config[1].tip).toBe('fundingSource — option passed to Buttons #1\n"paypal"');
-    expect(config[2].tip).toContain("the options passed to Buttons #1");
-    expect(config[2].tip).toContain("ƒ createOrder()");
+    expect(config.map(textOf)).toEqual(["style", "layout", "fundingSource", "options"]);
+    expect(config[1].tip).toBe('style.layout — option passed to Buttons #1\n"vertical"');
+    expect(config[2].tip).toBe('fundingSource — option passed to Buttons #1\n"paypal"');
+    expect(config[3].tip).toContain("the options passed to Buttons #1");
+    expect(config[3].tip).toContain("ƒ createOrder()");
     const [target] = annotations.filter((a) => a.kind === "target");
     expect(textOf(target)).toBe("selector");
     expect(target.tip).toContain("#paypal-buttons");
@@ -95,8 +99,8 @@ describe("annotateCode", () => {
       const { annotations, callbacks } = annotateCode(src, model().components, { rootCallback: "onApprove" });
       expect(callbacks).toEqual([]);
       expect(annotations.length).toBeGreaterThanOrEqual(2);
-      expect(annotations.every((a) => a.kind === "param" && /^(data|actions)$/.test(src.slice(a.start, a.end)))).toBe(true);
-      expect(annotations[0].tip).toContain("ORDER-1");
+      expect(annotations.every((a) => a.kind === "param" && /^(data|actions|return)$/.test(src.slice(a.start, a.end)))).toBe(true);
+      expect(annotations.find((a) => src.slice(a.start, a.end) === "data")!.tip).toContain("ORDER-1");
     }
   });
 
@@ -105,6 +109,50 @@ describe("annotateCode", () => {
     const { annotations } = annotateCode(src, model().components, { rootCallback: "onApprove" });
     expect(annotations.map((a) => src.slice(a.start, a.end))).toEqual(["orderID", "orderID"]);
     expect(annotations[0].tip).toContain('"ORDER-1"');
+  });
+
+  it("does not attach a parameter's value to a nested function's variable of the same name", () => {
+    // Minified code reuses short names: the inner `n` is the capture result, not onApprove's argument.
+    const src = "function (n, t) { return t.order.capture().then(function (n) { log(n.id); try { x() } catch (t) { log(t) } return n; }); }";
+    const { annotations } = annotateCode(src, model().components, { rootCallback: "onApprove" });
+    expect(annotations.map((a) => src.slice(a.start, a.end))).toEqual(["n", "t", "return", "t"]);
+  });
+
+  it("shows the value on the variable or expression that supplied an option", () => {
+    const src = `function go(p, cart, c) {\n  p.Buttons({ fundingSource: c, style: { layout: cart.layout }, createOrder: () => 1 }).render("#x");\n}`;
+    const { annotations } = annotateCode(src, model().components);
+    const config = annotations.filter((a) => a.kind === "config").map((a) => [src.slice(a.start, a.end), a.tip.split("\n")[1]]);
+    expect(config).toEqual([
+      ["fundingSource", '"paypal"'],
+      ["c", '"paypal"'],
+      ["style", "{"],
+      ["layout", '"vertical"'],
+      ["cart.layout", '"vertical"'],
+    ]);
+  });
+
+  it("matches an SDK call by position when the code does not name it", () => {
+    // Minified through an alias: nothing here says Buttons, createOrder or render.
+    const raw = `function go(k,o,s){var m=pick("B");log(m);return k[m](o)[R](s)}`;
+    const pretty = `function go(k, o, s) {\n  var m = pick("B");\n  log(m);\n  return k[m](o)[R](s);\n}`;
+    const create = callIndexAt(raw, raw.indexOf("k[m](o)") + 2)!;
+    const render = callIndexAt(raw, raw.indexOf("[R](s)") + 1)!;
+    expect(create.totalCalls).toBe(4);
+    const [component] = model().components;
+    const { annotations } = annotateCode(pretty, [component], {
+      knownCalls: [
+        { ...create, component, kind: "create" },
+        { ...render, component, kind: "render" },
+      ],
+    });
+    const byText = Object.fromEntries(annotations.map((a) => [pretty.slice(a.start, a.end), a]));
+    expect(byText.o.kind).toBe("config");
+    expect(byText.o.tip).toContain("o — the options passed to Buttons #1");
+    expect(byText.o.tip).toContain('"fundingSource": "paypal"');
+    expect(byText.s.kind).toBe("target");
+    expect(byText.s.tip).toContain("#paypal-buttons");
+    // Not trusted when the displayed text has a different number of calls.
+    expect(annotateCode(pretty + "\nextra();", [component], { knownCalls: [{ ...create, component, kind: "create" }] }).annotations).toEqual([]);
   });
 
   it("returns nothing for code unrelated to the components, or when there are none", () => {

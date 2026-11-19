@@ -71,6 +71,8 @@ export function CodeBlock({
   highlightLine,
   testId,
   annotate,
+  explainEmpty,
+  reveal,
 }: {
   code: string;
   lang?: "javascript" | "json" | "text";
@@ -80,7 +82,12 @@ export function CodeBlock({
   testId?: string;
   /** Links the displayed text to runtime data: callback regions and hover values. */
   annotate?: (text: string) => CodeAnnotations;
+  /** Say so when no runtime values could be matched to the code. */
+  explainEmpty?: boolean;
+  /** Scrolls to (and flashes) a match of this pattern in the displayed text; a new `n` moves to the next match. */
+  reveal?: { pattern: string; n: number } | null;
 }) {
+  const [flash, setFlash] = useState<{ line: number; key: number } | null>(null);
   const [formatted, setFormatted] = useState<string | null>(null);
   const [tip, setTip] = useState<{ text: string; left: number; top?: number; bottom?: number } | null>(null);
   const preRef = useRef<HTMLPreElement>(null);
@@ -129,9 +136,31 @@ export function CodeBlock({
     const pre = preRef.current;
     if (!pre) return;
     const lineHeight = parseFloat(getComputedStyle(pre).lineHeight) || 17;
-    pre.scrollTop = Math.max(0, line * lineHeight - lineHeight);
+    // Leave a few lines of context above the target.
+    pre.scrollTop = Math.max(0, line * lineHeight - lineHeight * 3);
     pre.scrollIntoView({ block: "nearest" });
   };
+
+  useEffect(() => {
+    if (!reveal || (pretty && formatted === null)) return;
+    let re: RegExp;
+    try {
+      re = new RegExp(reveal.pattern, "g");
+    } catch {
+      return;
+    }
+    const hits: number[] = [];
+    for (let m = re.exec(text); m && hits.length < 200; m = re.exec(text)) {
+      hits.push(m.index);
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    if (hits.length === 0) return;
+    const index = hits[reveal.n % hits.length];
+    let line = 0;
+    for (let i = 0; i < index; i++) if (text.charCodeAt(i) === 10) line++;
+    scrollToLine(line);
+    setFlash({ line, key: reveal.n });
+  }, [reveal?.pattern, reveal?.n, text]);
 
   const lines = startLine !== undefined ? text.split("\n").length : 0;
   return (
@@ -148,12 +177,19 @@ export function CodeBlock({
               <span class="muted"> {cb.calls === 0 ? "not called yet" : `called ${cb.calls}×`}</span>
             </button>
           ))}
-          {notes.annotations.length > 0 && <span class="muted legend-help">Hover an underlined name to see its value at runtime.</span>}
+          {notes.annotations.length > 0 && <span class="legend-help"><span class="ann-sample">underlined</span> names have a recorded value: hover to see it.</span>}
         </div>
       )}
       {notes && notes.callbacks.length === 0 && notes.annotations.length > 0 && (
         <div class="code-legend">
-          <span class="muted legend-help">Hover an underlined name to see its value at runtime.</span>
+          <span class="legend-help"><span class="ann-sample">underlined</span> names have a recorded value: hover to see it.</span>
+        </div>
+      )}
+      {notes && explainEmpty && notes.callbacks.length === 0 && notes.annotations.length === 0 && (
+        <div class="code-legend" data-testid="no-values">
+          <span class="muted">
+            No recorded values could be matched to this code. Only values passed to or from the SDK are recorded (options, callback arguments, return values), not other local variables.
+          </span>
         </div>
       )}
       <pre ref={preRef} onMouseOver={notes ? showTip : undefined} onMouseLeave={notes ? () => setTip(null) : undefined}>
@@ -173,6 +209,7 @@ export function CodeBlock({
               style={{ top: `calc(${cb.startLine} * 1.5em)`, height: `calc(${cb.endLine - cb.startLine + 1} * 1.5em)` }}
             />
           ))}
+          {flash && <span class="flash-band" key={flash.key} data-testid="flash-band" data-line={flash.line} style={{ top: `calc(${flash.line} * 1.5em)` }} />}
           {html !== null ? <code class="hljs" dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}
         </span>
       </pre>
