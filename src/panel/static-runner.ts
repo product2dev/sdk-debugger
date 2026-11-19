@@ -1,7 +1,7 @@
 import type { CollectedScripts, Frame } from "../shared/events";
 import { detectors } from "../detectors/registry";
 import type { Model } from "../analysis/model";
-import { analyzeSource, extractInlineScripts, findingForFrames, type ScriptSource, type StaticFinding } from "../analysis/static";
+import { analyzeSource, extractAtPosition, extractInlineScripts, findingForFrames, type ScriptSource, type StaticFinding } from "../analysis/static";
 import { SourceMapStore, extractSourceMappingURL, initSourceMapWasm, type MapStatus, type OriginalLocation } from "../analysis/sourcemap";
 import { prettyPrint } from "../analysis/pretty";
 
@@ -179,6 +179,54 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
     if (report.findings) scripts.push(report);
   }
 
+  // When no pattern-based finding covers a component's call site (the SDK was called through an
+  // alias, say), extract the function around the first stack frame in the page's own code.
+  const isVendor = (url: string) => detectors.some((d) => d.vendorScriptPatterns.some((re) => re.test(url)));
+  const extractCallSite = async (stack: Frame[], detectorId: string): Promise<StaticFinding | undefined> => {
+    const detector = detectors.find((d) => d.id === detectorId) ?? detectors[0];
+    for (const frame of stack) {
+      if (isVendor(frame.url)) continue;
+      let source: ScriptSource | undefined;
+      const inline = inlineSources.find((s) => {
+        if (s.url.split("#")[0] !== frame.url.split("#")[0] || s.lineOffset === undefined) return false;
+        const lines = s.content.split("\n").length;
+        return frame.line >= s.lineOffset && frame.line < s.lineOffset + lines;
+      });
+      if (inline) source = inline;
+      else if (/^https?:/.test(frame.url) && frame.url.split("#")[0] !== pageUrl.split("#")[0]) {
+        const content = contents.get(frame.url) ?? (await getContent(frame.url));
+        if (content && content.length <= MAX_SCRIPT_BYTES) source = { url: frame.url, content };
+      }
+      if (!source) continue;
+      let found: StaticFinding | undefined;
+      try {
+        found = extractAtPosition(source, { line: frame.line, col: frame.col }, detector);
+      } catch {
+        found = undefined;
+      }
+      if (!found) continue;
+      const existing = findings.find((f) => f.id === found!.id);
+      if (existing) return existing;
+      findings.push(found);
+      if (extractSourceMappingURL(source.content)) await store.load(source.url, source.content);
+      return found;
+    }
+    return undefined;
+  };
+
+  // Link each runtime component to the code it was created from.
+  const links: Record<string, ComponentLink> = {};
+  for (const component of model.components) {
+    const link: ComponentLink = { frames: component.stack.map((f: Frame) => store.resolveFrame(f)) };
+    link.original = link.frames[0] ?? undefined;
+    const finding = findingForFrames(findings, component.stack) ?? (await extractCallSite(component.stack, component.detector));
+    if (finding) {
+      link.findingId = finding.id;
+      (finding.runtimeComponentUids ??= []).push(component.uid);
+    }
+    links[component.uid] = link;
+  }
+
   // Original locations for findings.
   for (const finding of findings) {
     const original = store.originalRange(finding.scriptUrl, finding.start, finding.end);
@@ -188,19 +236,6 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
       const pkg = /node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(original.source);
       if (pkg && !finding.library) finding.library = pkg[1].replace(/^@paypal\//, "");
     }
-  }
-
-  // Link each runtime component to the code it was created from.
-  const links: Record<string, ComponentLink> = {};
-  for (const component of model.components) {
-    const link: ComponentLink = { frames: component.stack.map((f: Frame) => store.resolveFrame(f)) };
-    link.original = link.frames[0] ?? undefined;
-    const finding = findingForFrames(findings, component.stack);
-    if (finding) {
-      link.findingId = finding.id;
-      (finding.runtimeComponentUids ??= []).push(component.uid);
-    }
-    links[component.uid] = link;
   }
 
   // Pretty-print up front so exports contain readable code.

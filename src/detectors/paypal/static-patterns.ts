@@ -6,7 +6,6 @@ export const paypalStaticPatterns: StaticPattern[] = [
   { id: "buttons", label: ".Buttons( call", text: /\.Buttons\s*\(/ },
   { id: "callbacks", label: "createOrder / onApprove", text: /\b(createOrder|onApprove|createSubscription|createVaultSetupToken)\b/ },
   { id: "sdk-url", label: "SDK script URL", text: /sdk\/js|web-sdk\/v6/ },
-  { id: "client-id", label: "client-id", text: /client-id|clientId/ },
 ];
 
 export const paypalStaticNames: Detector["staticNames"] = {
@@ -71,4 +70,27 @@ export const paypalStaticNames: Detector["staticNames"] = {
     /^(paypal-button|venmo-button|paypal-pay-later-button|paypal-message)$/,
     /paypalobjects\.com/i,
   ],
+  // Names that plenty of unrelated code uses too (analytics, bot detection, other payment SDKs).
+  genericKinds: [
+    "call:Buttons",
+    "call:Marks",
+    "call:Messages",
+    "call:createInstance",
+    "call:loadScript",
+    "call:loadCustomScript",
+    "prop:createOrder",
+    "prop:createSubscription",
+    "prop:fundingSource",
+    "prop:client-id",
+    "prop:clientId",
+    "prop:clientToken",
+    "prop:data-namespace",
+    "prop:dataNamespace",
+    "prop:enableFunding",
+    "prop:disableFunding",
+    "prop:data-page-type",
+    "prop:dataPageType",
+    "prop:presentationMode",
+  ],
+  context: /paypal|venmo/i,
 };

@@ -123,6 +123,10 @@ test("v5 Buttons with server-side create and capture", async () => {
   // Jump from the component to its code, which shows the original source
   await panel.getByTestId("to-code").click();
   await expect(panel.getByTestId("finding-card")).toHaveCount(1);
+  // The code that was seen creating the component leads the tab, with the callbacks it passed.
+  await expect(panel.getByTestId("group-ran")).toBeVisible();
+  await expect(panel.getByTestId("finding-card").getByTestId("to-component")).toHaveCount(1);
+  await expect(panel.getByTestId("finding-card").getByTestId("code-callbacks")).toHaveCount(1);
   await expect(panel.getByTestId("finding-original")).toContainText("src/v5-server/app.js:35");
   await expect(panel.getByTestId("finding-code")).toContainText("createOrder: createOrderOnServer");
   await expect(panel.getByTestId("to-component")).toContainText("Buttons #1");

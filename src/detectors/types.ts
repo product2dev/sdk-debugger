@@ -192,6 +192,12 @@ export interface Detector {
     properties: string[];
     identifiers: string[];
     strings: RegExp[];
+    /**
+     * Match kinds (`call:Buttons`, `prop:clientId`…) whose names are common outside this SDK. On
+     * their own they only count as integration code when the surrounding code matches `context`.
+     */
+    genericKinds: string[];
+    context: RegExp;
   };
   rules: Rule[];
   summarize(model: Model): string;

@@ -613,8 +613,71 @@ export function TimelineTab({ model, go }: ViewProps) {
 // Code
 // ---------------------------------------------------------------------------------------------
 
+/** Issues whose evidence points at this code or at a component created from it. */
+function issuesFor(issues: Issue[], findingId: string | undefined, componentUids: string[]): Issue[] {
+  return issues.filter((issue) =>
+    issue.evidence.some((e) => (findingId && e.findingId === findingId) || (e.componentUid !== undefined && componentUids.includes(e.componentUid))),
+  );
+}
+
+function CodeIssues({ issues, go }: { issues: Issue[]; go: ViewProps["go"] }) {
+  if (issues.length === 0) return null;
+  return (
+    <div class="code-issues" data-testid="code-issues">
+      {issues.map((issue) => (
+        <div class="code-issue">
+          <Badge kind={issue.severity}>{SEVERITY_LABEL[issue.severity]}</Badge> <span>{issue.title}</span>{" "}
+          <a onClick={() => go("issues")}>details →</a>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The callback functions exactly as the SDK received them, for the components created by a piece of code. */
+function CallbackSources({ components, open }: { components: ComponentModel[]; open?: boolean }) {
+  const withCallbacks = components.filter((c) => c.callbacks.length > 0);
+  if (withCallbacks.length === 0) return null;
+  return (
+    <>
+      {withCallbacks.map((c) => (
+        <Section title={`Callbacks passed to ${c.label}`} count={c.callbacks.length} open={!!open} testId="code-callbacks">
+          {c.callbacks.map((cb) => (
+            <div>
+              <div class="mono">
+                {cb.name} {cb.looksLikeProxy && <Badge kind="neutral">forwarding wrapper</Badge>}
+              </div>
+              <CodeBlock code={cb.source} pretty />
+            </div>
+          ))}
+        </Section>
+      ))}
+    </>
+  );
+}
+
+/** A component whose call site could not be located in a readable script: show what was captured at runtime. */
+function UnlocatedComponentCard({ component, props }: { component: ComponentModel; props: ViewProps }) {
+  const { go, issues } = props;
+  return (
+    <div class="card" data-testid="unlocated-card">
+      <div class="card-head">
+        <h3>{component.label}</h3>
+        <span class="mono muted wrap">{component.callSite ? formatFrame(component.callSite) : "call site unknown"}</span>
+        <span class="spacer" />
+        <a class="chip" onClick={() => go("components", { type: "component", uid: component.uid })}>
+          runtime details →
+        </a>
+      </div>
+      <CodeIssues issues={issuesFor(issues, undefined, [component.uid])} go={go} />
+      <p class="hint">The script containing this call could not be read, so only the callbacks the SDK received are shown.</p>
+      <CallbackSources components={[component]} open />
+    </div>
+  );
+}
+
 function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewProps }) {
-  const { focus, go, model } = props;
+  const { focus, go, model, issues } = props;
   const focused = focus?.type === "finding" && focus.id === finding.id;
   const ref = useFocus(focused);
   const hasOriginal = !!finding.original?.snippet;
@@ -637,6 +700,7 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
           </a>
         ))}
       </div>
+      <CodeIssues issues={issuesFor(issues, finding.id, finding.runtimeComponentUids ?? [])} go={go} />
       <div class="chips">
         {labels.slice(0, 14).map((l) => (
           <span class="chip static">{l}</span>
@@ -669,6 +733,7 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
       ) : (
         <CodeBlock code={finding.pretty ?? finding.code} pretty={!finding.pretty} testId="finding-code" />
       )}
+      <CallbackSources components={components} />
     </div>
   );
 }
@@ -676,6 +741,7 @@ function FindingCard({ finding, props }: { finding: StaticFinding; props: ViewPr
 export function CodeTab(props: ViewProps) {
   const { staticResult, staticBusy, runStatic } = props;
   const [showLibrary, setShowLibrary] = useState(false);
+  const [showWeak, setShowWeak] = useState(false);
   if (!staticResult) {
     return (
       <div class="tab-body" data-testid="tab-code">
@@ -688,14 +754,22 @@ export function CodeTab(props: ViewProps) {
       </div>
     );
   }
-  const merchant = staticResult.findings.filter((f) => !f.library);
-  const library = staticResult.findings.filter((f) => f.library);
+  const { model } = props;
+  const all = staticResult.findings;
+  const ranAt = (f: StaticFinding) => (f.runtimeComponentUids?.length ?? 0) > 0;
+  // The page's own code that was seen calling the SDK: certain, so it leads.
+  const ran = all.filter((f) => ranAt(f) && !f.library);
+  const other = all.filter((f) => !ranAt(f) && !f.library && f.relevance !== "weak");
+  const library = all.filter((f) => f.library);
+  const weak = all.filter((f) => !ranAt(f) && !f.library && f.relevance === "weak");
+  const unlocated = model.components.filter((c) => !c.parentUid && !staticResult.links[c.uid]?.findingId);
   const analysed = staticResult.scripts.filter((s) => s.status === "analyzed");
+  const shown = ran.length + other.length;
   return (
     <div class="tab-body" data-testid="tab-code" data-ready="true">
       <div class="toolbar-row">
         <span class="muted">
-          {staticResult.findings.length} finding{staticResult.findings.length === 1 ? "" : "s"} in {analysed.length} of {staticResult.scripts.length} scripts
+          {shown} piece{shown === 1 ? "" : "s"} of integration code · {staticResult.scripts.length} scripts examined
           {staticResult.source === "fetch" && " · sources fetched directly (open inside DevTools for full coverage)"}
         </span>
         <span class="spacer" />
@@ -705,10 +779,30 @@ export function CodeTab(props: ViewProps) {
       </div>
       {staticResult.error && <div class="alert warning">{staticResult.error}</div>}
 
-      {merchant.length === 0 && <p class="empty">No PayPal-related code was found in the page's own scripts.</p>}
-      {merchant.map((f) => (
-        <FindingCard key={f.id} finding={f} props={props} />
-      ))}
+      {(ran.length > 0 || unlocated.length > 0) && (
+        <>
+          <h2 class="group-title" data-testid="group-ran">Where this page calls the SDK</h2>
+          <p class="hint">Seen at runtime: the code below created the components on this page. Any issues found are listed on each block.</p>
+          {ran.map((f) => (
+            <FindingCard key={f.id} finding={f} props={props} />
+          ))}
+          {unlocated.map((c) => (
+            <UnlocatedComponentCard key={c.uid} component={c} props={props} />
+          ))}
+        </>
+      )}
+
+      {other.length > 0 && (
+        <>
+          <h2 class="group-title" data-testid="group-other">{ran.length > 0 || unlocated.length > 0 ? "Other PayPal code in the page's scripts" : "PayPal code in the page's scripts"}</h2>
+          <p class="hint">Found by reading the scripts. This code has not been seen running on this page{model.components.length > 0 ? "" : " yet"}.</p>
+          {other.map((f) => (
+            <FindingCard key={f.id} finding={f} props={props} />
+          ))}
+        </>
+      )}
+
+      {shown === 0 && unlocated.length === 0 && <p class="empty">No PayPal-related code was found in the page's own scripts.</p>}
 
       {library.length > 0 && (
         <div class="library-toggle">
@@ -719,6 +813,16 @@ export function CodeTab(props: ViewProps) {
         </div>
       )}
       {showLibrary && library.map((f) => <FindingCard key={f.id} finding={f} props={props} />)}
+
+      {weak.length > 0 && (
+        <div class="library-toggle">
+          <label class="filter" data-testid="weak-toggle">
+            <input type="checkbox" checked={showWeak} onChange={() => setShowWeak(!showWeak)} />
+            Show {weak.length} low-confidence match{weak.length === 1 ? "" : "es"} (generic names such as clientId, with no mention of PayPal nearby)
+          </label>
+        </div>
+      )}
+      {showWeak && weak.map((f) => <FindingCard key={f.id} finding={f} props={props} />)}
 
       <Section title="Scripts examined" count={staticResult.scripts.length} open={false}>
         <table class="grid compact" data-testid="scripts-table">

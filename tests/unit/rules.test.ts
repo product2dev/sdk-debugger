@@ -15,6 +15,7 @@ function finding(kinds: string[], extra: Partial<StaticFinding> = {}): StaticFin
     enclosing: "function",
     matches: kinds.map((kind) => ({ kind, label: kind.split(":")[1], line: 1, col: 120 })),
     kinds,
+    relevance: "integration",
     code: "/* … */",
     truncated: false,
     parseMode: "module",

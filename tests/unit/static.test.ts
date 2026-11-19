@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { minify } from "terser";
-import { analyzeSource, extractInlineScripts, findingContainsFrame, findingForFrames, parseProgram } from "../../src/analysis/static";
+import { analyzeSource, extractAtPosition, extractInlineScripts, findingContainsFrame, findingForFrames, parseProgram } from "../../src/analysis/static";
 import { paypalDetector } from "../../src/detectors/paypal";
 
 const fixture = (name: string) => readFileSync(new URL(`../../test-fixtures/src/${name}/app.js`, import.meta.url), "utf8");
@@ -162,5 +162,70 @@ describe("linking runtime frames to findings", () => {
     expect(findingForFrames(findings, [{ url, line: 1, col: 1 }])).toBeUndefined();
     // Falls back to outer frames when the innermost one is somewhere else (e.g. inside a library).
     expect(findingForFrames(findings, [{ url: "https://cdn.example.com/lib.js", line: 1, col: 5 }, { url, line: 1, col }])).toBe(findings[0]);
+  });
+});
+
+describe("relevance", () => {
+  const url = "https://shop.example.com/vendor.js";
+
+  it("marks generic names with no PayPal context as weak", () => {
+    // Shaped like a bot-detection / analytics script: a `clientId` property and nothing else.
+    const content = `var CN=function(a,b){this.cfg={clientId:a,retries:3};this.id=String(Math.random())};`;
+    expect(analyzeSource({ url, content }, paypalDetector)).toEqual([]); // pre-filter: nothing PayPal-related
+
+    const mentioned = content + `var other=function(){return "paypal"};var L=function(u){return x.loadScript({clientId:u})};`;
+    const findings = analyzeSource({ url, content: mentioned }, paypalDetector);
+    expect(findings.length).toBeGreaterThan(0);
+    const cn = findings.find((f) => f.code.includes("retries"))!;
+    expect(cn.relevance).toBe("weak");
+    expect(findings.find((f) => f.code.includes("loadScript"))!.relevance).toBe("weak");
+  });
+
+  it("keeps generic names when PayPal is mentioned in the same code", () => {
+    const content = `function boot(id){return loader.loadScript({clientId:id,components:"buttons"}).then(function(paypal){return paypal})}`;
+    const [f] = analyzeSource({ url, content }, paypalDetector);
+    expect(f.relevance).toBe("integration");
+  });
+
+  it("treats SDK-specific names as integration code without any mention of PayPal", () => {
+    const content = `function mount(s,el){return s.Buttons({createOrder:function(){return fetch("/o")},onApprove:function(d){return fetch("/c/"+d.orderID)}}).render(el)} /* paypal */`;
+    const [f] = analyzeSource({ url, content }, paypalDetector);
+    expect(f.code).not.toMatch(/paypal/i);
+    expect(f.relevance).toBe("integration");
+  });
+
+  it("sorts integration code ahead of weak matches", () => {
+    const content =
+      `var A=function(a){this.cfg={clientId:a}};` +
+      `function mount(s,el){return s.Buttons({createOrder:function(){},onApprove:function(){}}).render(el)} /* paypal */`;
+    const findings = analyzeSource({ url, content }, paypalDetector);
+    expect(findings.map((f) => f.relevance)).toEqual(["integration", "weak"]);
+  });
+});
+
+describe("extractAtPosition", () => {
+  it("extracts the function around a runtime call site that no pattern matched", () => {
+    // The SDK is called through an alias, so nothing in this function matches by name.
+    const content = `var t=1;function go(k,o){var m="Butt"+"ons";return k[m](o).render("#x")}var u=2;`;
+    const col = content.indexOf("k[m](o)") + 1;
+    const f = extractAtPosition({ url: "https://shop.example.com/a.js", content }, { line: 1, col }, paypalDetector)!;
+    expect(f.code).toBe(`function go(k,o){var m="Butt"+"ons";return k[m](o).render("#x")}`);
+    expect(f.kinds).toEqual(["runtime:call-site"]);
+    expect(f.relevance).toBe("integration");
+    expect(findingContainsFrame(f, { url: "https://shop.example.com/a.js", line: 1, col })).toBe(true);
+  });
+
+  it("uses document coordinates for inline scripts", () => {
+    const html = `<html>\n<body>\n<script>\nfunction a(){return 1}\nfunction b(p){return p.x()}\n</script>`;
+    const [source] = extractInlineScripts(html, "https://shop.example.com/");
+    const line = 5;
+    const col = "function b(p){return p.x()}".indexOf("p.x()") + 1;
+    const f = extractAtPosition(source, { line, col }, paypalDetector)!;
+    expect(f.code).toBe("function b(p){return p.x()}");
+    expect(f.start.line).toBe(5);
+  });
+
+  it("returns nothing for a position outside the script", () => {
+    expect(extractAtPosition({ url: "u", content: "var a=1;" }, { line: 9, col: 1 }, paypalDetector)).toBeUndefined();
   });
 });

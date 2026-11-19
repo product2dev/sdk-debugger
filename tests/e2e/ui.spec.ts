@@ -138,7 +138,11 @@ test("request and response bodies are captured only when switched on", async () 
   await page.bringToFront();
   await page.reload();
   await scenarios["v5-server"](page);
-  const data = await waitForPanel(panel, (d) => (d.model.components[0]?.invocations.length ?? 0) >= 2);
+  // A response body is read asynchronously, so its event can arrive after the callback has ended.
+  const data = await waitForPanel(panel, (d) => {
+    const invocations = d.model.components[0]?.invocations ?? [];
+    return invocations.length >= 2 && invocations.slice(0, 2).every((i) => i.network[0]?.responseBody !== undefined);
+  });
   const [create, approve] = data.model.components[0].invocations;
   expect(JSON.parse(create.network[0].requestBody!)).toEqual({ cart: { items: [{ sku: "ACME-TSHIRT-M", quantity: 1 }], currency: "USD" } });
   expect(JSON.parse(create.network[0].responseBody!)).toMatchObject({ status: "CREATED" });

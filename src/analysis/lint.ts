@@ -16,7 +16,7 @@ export function runLint(model: Model, options: LintOptions = {}): Issue[] {
     model,
     pageUrl: model.pageUrl,
     isProductionHost: isProductionHost(model.pageUrl),
-    staticFindings: options.staticFindings,
+    staticFindings: options.staticFindings?.filter((f) => f.relevance !== "weak"),
     now: options.now ?? Date.now(),
   };
   const issues: Issue[] = [];

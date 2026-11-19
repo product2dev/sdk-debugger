@@ -48,6 +48,11 @@ export interface StaticFinding {
   /** Raw (unformatted) source of the extracted code. */
   code: string;
   truncated: boolean;
+  /**
+   * `integration`: code that uses the SDK. `weak`: only names that are common outside the SDK
+   * (`clientId`, `.loadScript()`…) with no mention of it nearby — usually unrelated code.
+   */
+  relevance: "integration" | "weak";
   /** Set when the code is the inside of a known wrapper library rather than merchant code. */
   library?: string;
   parseMode: "module" | "script" | "loose" | "text";
@@ -317,6 +322,15 @@ function makeLocator(content: string, lineOffset = 0, colOffset = 0) {
   };
 }
 
+/** Whether a finding's matches are specific to the SDK, or only generic names without context. */
+function relevanceOf(kinds: string[], code: string, detector: Detector): StaticFinding["relevance"] {
+  const generic = new Set(detector.staticNames.genericKinds);
+  const isGeneric = (kind: string) =>
+    generic.has(kind) || kind.startsWith("string:") || kind.startsWith("text:") || kind.startsWith("client-order:");
+  if (kinds.some((k) => !isGeneric(k))) return "integration";
+  return detector.staticNames.context.test(code) ? "integration" : "weak";
+}
+
 function hash(text: string): string {
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
@@ -387,6 +401,7 @@ export function analyzeSource(source: ScriptSource, detector: Detector, options:
       enclosing: extraction.enclosing,
       matches: staticMatches,
       kinds,
+      relevance: relevanceOf(kinds, code, detector),
       code,
       truncated: false,
       library,
@@ -402,6 +417,7 @@ export function analyzeSource(source: ScriptSource, detector: Detector, options:
 function score(f: StaticFinding): number {
   let s = 0;
   if (!f.library) s += 100;
+  if (f.relevance === "integration") s += 200;
   for (const kind of f.kinds) {
     if (kind.startsWith("call:")) s += 20;
     else if (kind.startsWith("client-order:")) s += 15;
@@ -441,6 +457,7 @@ function textFallback(
         enclosing: "window",
         matches: [{ kind: `text:${pattern.id}`, label: pattern.label, line: pos.line, col: pos.col }],
         kinds: [`text:${pattern.id}`],
+        relevance: relevanceOf([`text:${pattern.id}`], source.content.slice(start, end), detector),
         code: source.content.slice(start, end),
         truncated: true,
         parseMode: "text",
@@ -449,6 +466,81 @@ function textFallback(
     }
   }
   return findings;
+}
+
+/**
+ * Extracts the code around a position reported by a runtime stack frame: the function that made
+ * an SDK call. Used when no pattern-based finding covers the call site (aliased or indirect calls).
+ */
+export function extractAtPosition(
+  source: ScriptSource,
+  pos: Position,
+  detector: Detector,
+  options: AnalyzeOptions = {},
+): StaticFinding | undefined {
+  const maxExtract = options.maxExtract ?? 6000;
+  const { content } = source;
+  const lineOffset = (source.lineOffset ?? 1) - 1;
+  const localLine = pos.line - lineOffset;
+  if (localLine < 1) return undefined;
+  let lineStart = 0;
+  for (let i = 1; i < localLine; i++) {
+    const next = content.indexOf("\n", lineStart);
+    if (next === -1) return undefined;
+    lineStart = next + 1;
+  }
+  const offset = lineStart + pos.col - 1 - (localLine === 1 ? (source.colOffset ?? 0) : 0);
+  if (offset < 0 || offset >= content.length) return undefined;
+
+  const parsed = parseProgram(content);
+  if (!parsed) return undefined;
+
+  // Walk down to the innermost node containing the offset.
+  const chain: Node[] = [parsed.ast];
+  for (;;) {
+    const node = chain[chain.length - 1];
+    let next: Node | undefined;
+    for (const key in node) {
+      if (key === "type" || key === "loc" || key === "start" || key === "end" || key === "range") continue;
+      const value = node[key];
+      if (!value || typeof value !== "object") continue;
+      const children: any[] = Array.isArray(value) ? value : [value];
+      for (const child of children) {
+        if (child && typeof child.type === "string" && child.start <= offset && offset < child.end) {
+          next = child;
+          break;
+        }
+      }
+      if (next) break;
+    }
+    if (!next) break;
+    chain.push(next);
+  }
+  if (chain.length < 2) return undefined;
+
+  const extraction = chooseExtraction(
+    { kind: "runtime:call-site", label: "SDK call seen at runtime", node: chain[chain.length - 1], ancestors: chain.slice(0, -1) },
+    content.length,
+    maxExtract,
+  );
+  const locate = makeLocator(content, lineOffset, source.colOffset ?? 0);
+  const code = content.slice(extraction.start, extraction.end);
+  return {
+    id: `${hash(source.url + "#" + (source.inlineIndex ?? ""))}-${extraction.start}`,
+    detector: detector.id,
+    scriptUrl: source.url,
+    inlineIndex: source.inlineIndex,
+    start: locate(extraction.start),
+    end: locate(extraction.end),
+    enclosing: extraction.enclosing,
+    matches: [{ kind: "runtime:call-site", label: "SDK call seen at runtime", line: pos.line, col: pos.col }],
+    kinds: ["runtime:call-site"],
+    relevance: "integration",
+    code,
+    truncated: extraction.enclosing === "window",
+    library: LIBRARY_SIGNATURES.find((sig) => sig.text.test(code))?.library,
+    parseMode: parsed.mode,
+  };
 }
 
 /** Splits an HTML document into its inline scripts, keeping each script's position in the document. */

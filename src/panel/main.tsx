@@ -176,7 +176,7 @@ function App() {
     return {
       model,
       issues,
-      findings: staticResult?.findings ?? [],
+      findings: (staticResult?.findings ?? []).filter((f) => f.relevance !== "weak"),
       callSites,
       prettySources,
       redacted: !raw,
@@ -237,7 +237,7 @@ function App() {
               {t.label}
               {t.id === "components" && model.components.length > 0 && <span class="pill">{model.components.length}</span>}
               {t.id === "sdk" && model.loads.length > 0 && <span class="pill">{model.loads.length}</span>}
-              {t.id === "code" && staticResult && <span class="pill">{staticResult.findings.filter((f) => !f.library).length}</span>}
+              {t.id === "code" && staticResult && <span class="pill">{staticResult.findings.filter((f) => !f.library && (f.relevance !== "weak" || f.runtimeComponentUids?.length)).length}</span>}
               {t.id === "issues" && issues.length > 0 && (
                 <span class={`pill ${counts.error ? "error" : counts.warning ? "warning" : "info"}`} data-testid="issue-pill">
                   {issues.length}
