@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Acme Store — checkout inside a frame from another hostname</title>
+    <link rel="stylesheet" href="../fixture.css" />
+  </head>
+  <body>
+    <h1>Acme Store — checkout inside a frame from another hostname</h1>
+    <p class="about">
+      Test fixture for PayPal Integration Inspector. The checkout below is an iframe served from a different hostname
+      (localhost and 127.0.0.1 swap), the way a payments subdomain would be.
+    </p>
+    <iframe id="checkout-frame" title="Checkout" style="width: 100%; height: 420px; border: 1px solid #d5dae0"></iframe>
+    <script>
+      const other = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+      document.getElementById("checkout-frame").src = location.protocol + "//" + other + ":" + location.port + "/v5-server/";
+    </script>
+  </body>
+</html>

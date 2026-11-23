@@ -1,0 +1,39 @@
+{
+  "name": "paypal-integration-inspector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome DevTools extension that extracts and explains a merchant page's PayPal Web SDK integration.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:e2e": "node scripts/build.mjs --e2e",
+    "fixtures": "node scripts/build-fixtures.mjs",
+    "serve:fixtures": "npm run fixtures && node test-fixtures/server.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "npm run build && npm run build:e2e && npm run fixtures && playwright test",
+    "test:live": "npm run build:e2e && npm run fixtures && PPI_LIVE=1 playwright test tests/e2e/live.spec.ts",
+    "test:all": "npm run typecheck && npm run test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@paypal/react-paypal-js": "^10.6.1",
+    "@playwright/test": "^1.65.1",
+    "@types/chrome": "^0.3.7",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "terser": "^5.51.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "dependencies": {
+    "acorn": "^8.19.0",
+    "acorn-loose": "^8.5.2",
+    "highlight.js": "^11.12.0",
+    "preact": "^11.2.0",
+    "prettier": "^3.10.1",
+    "source-map": "^0.8.0"
+  }
+}

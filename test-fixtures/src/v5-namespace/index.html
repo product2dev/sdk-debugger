@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Acme Store — custom namespace (v5)</title>
+    <link rel="stylesheet" href="../fixture.css" />
+    <!-- client-id=test is PayPal's shared sandbox client. To use your own, replace "test" with your sandbox client ID. -->
+    <script src="https://www.paypal.com/sdk/js?client-id=test&currency=USD&components=buttons,funding-eligibility&disable-funding=venmo,card" data-namespace="acme-pay" data-partner-attribution-id="ACME_Cart_PPCP"></script>
+  </head>
+  <body>
+    <h1>Acme Store — custom namespace (v5)</h1>
+    <p class="about">Test fixture for PayPal Integration Inspector. Sandbox only.</p>
+    <section class="cart">Total: <strong>$75.00</strong></section>
+    <div id="paylater-container"></div>
+    <pre id="status" aria-live="polite"></pre>
+    <script src="app.min.js"></script>
+  </body>
+</html>

@@ -155,3 +155,9 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# PayPal Integration Inspector build and test output
+dist-e2e/
+test-fixtures/dist/
+test-results/
+playwright-report/

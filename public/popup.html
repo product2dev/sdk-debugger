@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PayPal Integration Inspector</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>PayPal Integration Inspector</h1>
+    </header>
+    <main>
+      <p id="site" class="site"></p>
+      <label class="toggle" id="toggle-row">
+        <input type="checkbox" id="enabled" />
+        <span class="switch" aria-hidden="true"></span>
+        <span class="toggle-label">Enable on this site</span>
+      </label>
+      <p id="note" class="note"></p>
+      <label class="toggle" id="follow-row">
+        <input type="checkbox" id="follow" />
+        <span class="switch" aria-hidden="true"></span>
+        <span class="toggle-label">Follow the PayPal window</span>
+      </label>
+      <p id="follow-note" class="note">
+        Optional. Records which PayPal page the buyer reached (host and path only, never the rest of the URL) so
+        drop-offs can be located. Asks for access to paypal.com; nothing is added to PayPal's pages.
+      </p>
+      <div id="status" class="status" hidden>
+        <div class="status-line" id="detected"></div>
+        <div class="counts" id="counts"></div>
+      </div>
+      <p class="hint" id="hint">
+        Open DevTools (<kbd>F12</kbd> or <kbd>⌥⌘I</kbd>) and choose the <strong>PayPal</strong> panel to see the
+        integration.
+      </p>
+    </main>
+    <footer>Read-only. Nothing leaves your browser.</footer>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
