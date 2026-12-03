@@ -166,4 +166,23 @@ test("the PayPal panel works inside real DevTools", async () => {
   expect(state.staticResult.findings[0].original).toBe("src/v5-server/app.js");
   expect(state.staticResult.findings[0].runtime).toEqual([state.components[0].uid]);
   expect(state.staticResult.links[state.components[0].uid].original.source).toBe("src/v5-server/app.js");
+
+  // "Download network log (HAR)" saves what DevTools itself recorded, redacted. The file is caught
+  // on its way to the download, since DevTools windows have no download events to listen to.
+  const har = await panel.evaluate<any>(`(async () => {
+    const blobs = [];
+    const createObjectURL = URL.createObjectURL;
+    URL.createObjectURL = (blob) => (blobs.push(blob), createObjectURL.call(URL, blob));
+    document.querySelector('[data-testid="har-download"]').click();
+    for (let i = 0; i < 100 && !blobs.length; i++) await new Promise((r) => setTimeout(r, 50));
+    URL.createObjectURL = createObjectURL;
+    if (!blobs.length) return null;
+    const log = JSON.parse(await blobs[0].text()).log;
+    return { version: log.version, comment: log.comment, urls: log.entries.map((e) => e.request.url), note: document.querySelector(".tools .muted")?.textContent };
+  })()`);
+  expect(har).not.toBeNull();
+  expect(har.version).toBe("1.2");
+  expect(har.urls).toContain(inspectedUrl);
+  expect(har.comment).toContain("removed from this file");
+  expect(har.note).toContain("Network log downloaded");
 });
