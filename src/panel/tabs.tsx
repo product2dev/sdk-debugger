@@ -14,6 +14,7 @@ import { formatFrame } from "../shared/stack";
 import type { Serialized } from "../shared/events";
 import type { StaticResult } from "./static-runner";
 import { Badge, CodeBlock, Section, ValueTree, ms, shortScript, useFocus } from "./ui";
+import { decodeToken } from "../shared/jwt";
 
 export type TabId = "summary" | "sdk" | "components" | "timeline" | "code" | "issues";
 export type Focus = { type: "component"; uid: string } | { type: "finding"; id: string } | null;
@@ -232,7 +233,7 @@ export function SdkLoadTab({ model, raw }: ViewProps) {
                       {row.name}
                       {row.kind === "attribute" && <span class="muted"> attr</span>}
                     </td>
-                    <td class="mono wrap">{row.value || <span class="muted">(empty)</span>}</td>
+                    <td class="mono wrap">{decodeToken(row.value) ? <ValueTree value={row.value} openDepth={0} /> : row.value || <span class="muted">(empty)</span>}</td>
                     <td>
                       {row.meaning}
                       {row.note && <div class="note-warn">{row.note}</div>}

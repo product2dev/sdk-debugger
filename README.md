@@ -61,7 +61,8 @@ This works on any http or https page and does not need **Enable on this site**.
   left out, as are bodies over 5 MB. WebSocket messages are not recorded.
 - **Private details are removed by default:** cookie values, `Authorization` and other credential
   headers, tokens, passwords, emails and other personal details in URLs and bodies are replaced with
-  `[redacted]`. Cookie and header names are kept. This is best effort — values are recognised by
+  `[redacted]`. Cookie and header names are kept, and so is a `clientToken` / `client_token` field
+  in a JSON body. This is best effort — values are recognised by
   their name or shape — so look through a file before sending it to anyone. Untick **Hide passwords,
   cookies and other private details** to save everything exactly as it was sent.
 - A recording is held in memory only and is discarded when its tab closes. It is lost if the browser
@@ -81,6 +82,11 @@ This works on any http or https page and does not need **Enable on this site**.
 | **Timeline** | Everything in order, timed from the moment the page started loading: SDK load, component creation, render, callbacks, requests, errors. **Checkout attempts** lists each click on a PayPal button from click to outcome (see below). A table at the top shows, for each SDK script, how long after page load its tag was reached, its download started and ended, and it finished running. Filter by type. |
 | **Code** | The merchant's own code that uses the SDK, pretty-printed, with the original source when a source map is reachable. It leads with **Where this page calls the SDK**: the functions seen creating components at runtime (located from the call stack, so aliased or renamed calls are found too), each with the issues that apply to it and the callbacks it passed. Below that is other PayPal code found by parsing the scripts but not seen running. PayPal's own scripts are never shown. Matches on generic names only (`clientId`, `.loadScript()`…) with no mention of PayPal nearby are hidden behind a "low-confidence matches" toggle. |
 | **Issues** | Integration checks, each with severity, confidence, the evidence that triggered it, and a link to the relevant PayPal docs. |
+
+Wherever a captured value is a JWT (or base64-encoded JSON, as some client tokens are), the panel
+marks it and lets you open it to read its header and payload as JSON, with the issued and expiry
+times as dates. Nothing is verified; the token is only decoded. Tokens that are redacted have to be
+revealed with **Show raw** before they can be opened.
 
 Toolbar: **Show raw** (off by default) reveals tokens and personal data; **Capture bodies** (off by
 default) also records request and response bodies of calls made inside PayPal callbacks;
@@ -177,10 +183,10 @@ The merchant's checkout must behave identically, so:
 - Card numbers and CVVs are removed inside the page, before anything is stored, whatever the
   settings (PayPal's card fields are in PayPal's iframes anyway, which the inspector does not
   touch).
-- In the panel and in exports, client tokens, ID tokens, access tokens, emails, names, addresses and
-  payer IDs are redacted unless **Show raw** is on. Client IDs are shown in full: they are public
-  (they sit in the page's HTML) and are not secrets. An export
-  made with it on says so at the top.
+- In the panel and in exports, ID tokens, access tokens, emails, names, addresses and payer IDs are
+  redacted unless **Show raw** is on. Client IDs and client tokens (`clientToken`,
+  `data-client-token`) are shown in full: they are issued for the browser and sit in the page for
+  any visitor to read. An export made with **Show raw** on says so at the top.
 - **Following the PayPal window is optional and off by default.** The "Follow the PayPal window"
   switch in the toolbar popup asks for access to `paypal.com`. With it, Chrome tells the extension
   the URL of PayPal's checkout window as the buyer moves through it; the extension keeps the host

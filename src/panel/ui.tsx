@@ -5,6 +5,7 @@ import javascript from "highlight.js/lib/languages/javascript";
 import json from "highlight.js/lib/languages/json";
 import type { Serialized } from "../shared/events";
 import { isMarker } from "../shared/serialize";
+import { decodeToken } from "../shared/jwt";
 import { prettyPrint } from "../analysis/pretty";
 import { applyAnnotations, type CodeAnnotations } from "../analysis/annotate";
 
@@ -301,6 +302,33 @@ export function ValueTree({ value, name, depth = 0, openDepth = 1 }: { value: Se
   const [open, setOpen] = useState(depth < openDepth);
   const label = name !== undefined ? <span class="k">{name}: </span> : null;
 
+  // A token that carries JSON (a JWT, or base64 JSON) opens up to show what is inside it.
+  const token = typeof value === "string" ? decodeToken(value) : null;
+  if (token && typeof value === "string") {
+    const expired = token.times.expires !== undefined && Date.parse(token.times.expires) < Date.now();
+    return (
+      <div class="tree-node" data-testid="decoded-token">
+        <div class="tree-row toggle" onClick={() => setOpen(!open)}>
+          <span class="caret">{open ? "▾" : "▸"}</span>
+          {label}
+          <span class="v string">{JSON.stringify(value.length > 48 ? value.slice(0, 48) + "…" : value)}</span>{" "}
+          <span class="badge info">{token.kind}</span>
+          {token.times.expires && <span class={expired ? "v marker removed" : "v preview"}> {expired ? "expired" : "expires"} {token.times.expires}</span>}{" "}
+          <CopyButton text={value} label="Copy token" />
+        </div>
+        {open && (
+          <div class="tree-children">
+            {token.header && <ValueTree name="header" value={token.header} depth={depth + 1} openDepth={depth + 2} />}
+            <ValueTree name="payload" value={token.payload} depth={depth + 1} openDepth={depth + 2} />
+            {token.times.issued && <ValueTree name="issued (iat)" value={token.times.issued} depth={depth + 1} />}
+            {token.times.notBefore && <ValueTree name="not before (nbf)" value={token.times.notBefore} depth={depth + 1} />}
+            {token.times.expires && <ValueTree name="expires (exp)" value={token.times.expires} depth={depth + 1} />}
+            {token.signature !== undefined && <ValueTree name="signature" value={token.signature || "(none)"} depth={depth + 1} />}
+          </div>
+        )}
+      </div>
+    );
+  }
   if (value === null || typeof value !== "object") {
     const cls = value === null ? "null" : typeof value;
     return (

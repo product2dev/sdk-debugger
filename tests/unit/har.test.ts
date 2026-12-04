@@ -132,7 +132,7 @@ describe("HAR redaction", () => {
   it("removes cookies, credentials, tokens and personal data, and keeps the rest", () => {
     const log = record();
     log.setBody("1", "API", JSON.stringify({ id: "5O190127TN364715T", status: "CREATED", payer: { email_address: "jane@example.com" }, access_token: JWT }));
-    log.setPostData("1", "API", JSON.stringify({ intent: "CAPTURE", clientToken: JWT }));
+    log.setPostData("1", "API", JSON.stringify({ intent: "CAPTURE", idToken: JWT }));
     const raw = log.build(creator);
     const har = redactHar(raw);
     const text = JSON.stringify(har);

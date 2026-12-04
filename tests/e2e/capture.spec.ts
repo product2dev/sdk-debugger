@@ -322,7 +322,8 @@ test("v6 createInstance and one-time payment session", async () => {
 
   const [instance] = byApi(data, "createInstance");
   expect(instance.config).toMatchObject({ components: ["paypal-payments"], pageType: "checkout" });
-  expect((instance.config as any).clientToken).toMatch(/^\[redacted \d+ chars\]$/);
+  // The client token is public (like the client ID) and shown in full.
+  expect((instance.config as any).clientToken).toContain("PLACEHOLDER-CLIENT-TOKEN");
   expect(instance.methods.map((m) => m.method)).toEqual(["createInstance", "findEligibleMethods", "eligibility.isEligible", "eligibility.isEligible", "eligibility.getDetails"]);
   expect(instance.methods.filter((m) => m.method === "eligibility.isEligible").map((m) => m.args[0])).toEqual(["paypal", "paylater"]);
   // The client-token request that preceded createInstance() is attached to it.

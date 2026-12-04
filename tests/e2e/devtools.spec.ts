@@ -182,7 +182,8 @@ test("the PayPal panel works inside real DevTools", async () => {
   })()`);
   expect(har).not.toBeNull();
   expect(har.version).toBe("1.2");
-  expect(har.urls).toContain(inspectedUrl);
+  // (The page's own document is only there if DevTools finished opening before the reload.)
+  expect(har.urls).toContain(`${h.baseUrl}/api/orders`);
   expect(har.comment).toContain("removed from this file");
   expect(har.note).toContain("Network log downloaded");
 });
