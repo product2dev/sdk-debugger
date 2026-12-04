@@ -94,7 +94,7 @@ export function redactAttrs(attrs: Record<string, string>): Record<string, strin
   return out;
 }
 
-function redactBody(body: string | undefined): string | undefined {
+export function redactBody(body: string | undefined): string | undefined {
   if (body === undefined) return undefined;
   try {
     const parsed = JSON.parse(body);

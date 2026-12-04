@@ -10,6 +10,8 @@ import { runStaticAnalysis, type StaticResult } from "./static-runner";
 import { CodeTab, ComponentsTab, IssuesTab, SdkLoadTab, SummaryTab, TimelineTab, type Focus, type TabId, type ViewProps } from "./tabs";
 import { copyText, downloadText } from "./ui";
 import { originPattern } from "../shared/site";
+import { harFilename, type Har } from "../har/build";
+import { redactHar } from "../har/redact";
 
 const inDevtools = typeof chrome !== "undefined" && !!chrome.devtools?.inspectedWindow;
 const tabId: number | undefined = inDevtools
@@ -204,6 +206,24 @@ function App() {
     setTimeout(() => setExportNote(""), 2500);
   };
 
+  // The network log DevTools itself has been keeping for this tab. Needs no extra permission, but
+  // only covers requests made since DevTools was opened and has no response bodies.
+  const canDownloadHar = inDevtools && typeof chrome.devtools.network?.getHAR === "function";
+  const downloadHar = () => {
+    chrome.devtools.network.getHAR((log) => {
+      const har = { log } as unknown as Har;
+      const entries = har.log?.entries ?? [];
+      if (entries.length === 0) {
+        setExportNote("No requests seen yet — reload the page with DevTools open, then try again");
+      } else {
+        const pageUrl = model.pageUrl || har.log.pages?.[0]?.title || entries[0].request.url;
+        downloadText(harFilename(pageUrl, new Date()), JSON.stringify(raw ? har : redactHar(har), null, 1), "application/json");
+        setExportNote(`Network log downloaded (${entries.length} requests${raw ? ", not redacted" : ""})`);
+      }
+      setTimeout(() => setExportNote(""), 4000);
+    });
+  };
+
   // Hooks for the end-to-end tests (and handy from the console).
   useEffect(() => {
     (window as any).__ppi = {
@@ -277,6 +297,17 @@ function App() {
             />
             Capture bodies
           </label>
+          {canDownloadHar && (
+            <button
+              class="btn small"
+              type="button"
+              onClick={downloadHar}
+              data-testid="har-download"
+              title="Saves the requests DevTools has seen since it was opened as a HAR file. Passwords, cookies and tokens are removed unless Show raw is on. To record without DevTools, use the button in the extension's toolbar popup."
+            >
+              Download network log (HAR)
+            </button>
+          )}
           <details class="menu">
             <summary class="btn small" data-testid="export-menu">Export</summary>
             <div class="menu-items">

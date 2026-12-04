@@ -3,11 +3,12 @@ import { buildModel } from "../analysis/model";
 import { countIssues, runLint } from "../analysis/lint";
 import { originPattern, siteKey } from "../shared/site";
 import { PAYPAL_WINDOW_ORIGINS, describePayPalUrl } from "../shared/paypal-url";
+import { discardRecording, harChunk, harState, isRecording, onRecordingChange, startRecording, stopRecording } from "./har-recorder";
 
 /**
  * Service worker: registers the content scripts for the sites the user enabled, buffers captured
  * events per tab (so the panel can be opened later), and keeps the toolbar badge up to date.
- * It makes no network requests.
+ * It makes no network requests. Recording a network log (HAR) lives in har-recorder.ts.
  */
 
 const MAIN_SCRIPT_ID = "ppi-main";
@@ -143,6 +144,13 @@ chrome.runtime.onStartup.addListener(() => void syncRegistrations());
 chrome.permissions.onAdded.addListener(async () => {
   const { pendingEnable } = await chrome.storage.session.get("pendingEnable");
   const pending = pendingEnable as { site: string; tabId: number } | undefined;
+  // Same for the permission to record a network log.
+  const { pendingHar } = await chrome.storage.session.get("pendingHar");
+  const pendingTab = (pendingHar as { tabId: number } | undefined)?.tabId;
+  if (pendingTab !== undefined && (await chrome.permissions.contains({ permissions: ["debugger"] }).catch(() => false))) {
+    await chrome.storage.session.remove("pendingHar");
+    await startRecording(pendingTab).catch(() => undefined);
+  }
   if (pending && (await hasPermission(pending.site))) {
     await chrome.storage.session.remove("pendingEnable");
     await enableSite(pending.site, pending.tabId);
@@ -174,8 +182,15 @@ function scheduleBadge(tabId: number): void {
 }
 
 function updateBadge(tabId: number): void {
+  if (isRecording(tabId)) {
+    setBadge(tabId, "REC", "#d93025");
+    return;
+  }
   const buffer = tabs.get(tabId);
-  if (!buffer) return;
+  if (!buffer) {
+    setBadge(tabId, "", "#5f6368");
+    return;
+  }
   try {
     const model = buildModel(buffer.events, buffer.url);
     if (!model.detected) {
@@ -193,6 +208,12 @@ function updateBadge(tabId: number): void {
     /* ignore */
   }
 }
+
+onRecordingChange(updateBadge);
+// Chrome clears a tab's badge when the tab navigates.
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status && isRecording(tabId)) updateBadge(tabId);
+});
 
 // --------------------------------------------------------------------------------------------
 // Messages
@@ -213,7 +234,7 @@ function broadcast(tabId: number, message: PanelPortMessage): void {
 function handlePageStart(tabId: number, url: string): void {
   tabs.set(tabId, { url, events: [] });
   lastIssues.delete(tabId);
-  setBadge(tabId, "", "#5f6368");
+  updateBadge(tabId);
   broadcast(tabId, { type: "reset", url });
   schedulePersist(tabId);
 }
@@ -293,6 +314,25 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     case "disable":
       disableSite(message.origin, message.tabId).then(() => sendResponse({ ok: true }), (e) => sendResponse({ ok: false, error: String(e) }));
       return true;
+    case "har-state":
+      sendResponse(harState(message.tabId));
+      return undefined;
+    case "har-start":
+      startRecording(message.tabId).then(
+        () => sendResponse({ ok: true }),
+        (e) => sendResponse({ ok: false, error: String((e as Error)?.message ?? e) }),
+      );
+      return true;
+    case "har-stop":
+      stopRecording(message.tabId).then(sendResponse);
+      return true;
+    case "har-chunk":
+      sendResponse(harChunk(message.tabId, message.raw, message.index));
+      return undefined;
+    case "har-discard":
+      discardRecording(message.tabId);
+      sendResponse(harState(message.tabId));
+      return undefined;
   }
   return undefined;
 });
@@ -423,5 +463,6 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabs.delete(tabId);
   ports.delete(tabId);
   lastIssues.delete(tabId);
+  discardRecording(tabId);
   chrome.storage.session.remove(`tab:${tabId}`).catch(() => undefined);
 });

@@ -433,6 +433,8 @@ test("privacy: minimal permissions, and nothing is sent anywhere", async () => {
   expect(manifest.manifest_version).toBe(3);
   expect(manifest.permissions.sort()).toEqual(["activeTab", "scripting", "storage"]);
   expect(manifest.host_permissions).toBeUndefined();
+  // Asked for only when someone first records a network log from the popup.
+  expect(manifest.optional_permissions).toEqual(["debugger"]);
   expect(manifest.optional_host_permissions).toEqual(["http://*/*", "https://*/*"]);
   expect(manifest.content_scripts).toBeUndefined(); // registered at runtime, per enabled site
 

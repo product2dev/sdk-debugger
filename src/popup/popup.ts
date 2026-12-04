@@ -1,4 +1,4 @@
-import type { RuntimeMessage, TabState } from "../shared/events";
+import type { HarChunk, HarState, RuntimeMessage, TabState } from "../shared/events";
 import { originPattern, siteKey } from "../shared/site";
 import { PAYPAL_WINDOW_ORIGINS } from "../shared/paypal-url";
 
@@ -61,6 +61,136 @@ function renderState(state: TabState): void {
   }
 }
 
+// --------------------------------------------------------------------------------------------
+// Network log (HAR): record, stop, save. Works without enabling the inspector on the site.
+// --------------------------------------------------------------------------------------------
+
+const harBtn = $<HTMLButtonElement>("har-btn");
+const harNote = $("har-note");
+const harRedact = $<HTMLInputElement>("har-redact");
+const harAgain = $<HTMLButtonElement>("har-again");
+let harStatus: HarState["status"] = "idle";
+let harBusy = false;
+/** A message that should stay up until the state changes (a failure, or "saved"). */
+let harMessage = "";
+
+const HAR_IDLE_NOTE =
+  "Saves everything this page loads and sends into one file (a “HAR” file) that you can share with support. The page reloads when recording starts.";
+
+function renderHar(state: HarState): void {
+  if (state.status !== harStatus) harMessage = "";
+  harStatus = state.status;
+  const n = `${state.requests} request${state.requests === 1 ? "" : "s"}`;
+  harBtn.classList.toggle("recording", state.status === "recording");
+  harAgain.hidden = state.status !== "ready";
+  if (state.status === "recording") {
+    harBtn.textContent = "Stop & download";
+    harNote.textContent =
+      harMessage ||
+      `Recording… ${n} so far. Use the page as usual, then come back here and stop. Chrome shows a “started debugging this browser” bar while recording — that is expected; closing it ends the recording.`;
+  } else if (state.status === "ready") {
+    harBtn.textContent = "Download network log";
+    const why =
+      state.ended === "cancelled"
+        ? "Recording ended because Chrome’s debugging bar was closed. "
+        : state.ended === "closed"
+          ? "Recording ended because the page went away. "
+          : "";
+    harNote.textContent = harMessage || `${why}${n} recorded and ready to save.`;
+  } else {
+    harBtn.textContent = "Record & download network log";
+    harNote.textContent = harMessage || HAR_IDLE_NOTE;
+  }
+}
+
+async function saveHar(tabId: number): Promise<void> {
+  const parts: string[] = [];
+  let filename = "network-log.har";
+  for (let index = 0; ; index++) {
+    const piece = await send<HarChunk | null>({ type: "har-chunk", tabId, raw: !harRedact.checked, index });
+    if (!piece) throw new Error("The recording is no longer available. Please record again.");
+    parts.push(piece.chunk);
+    filename = piece.filename;
+    if (piece.done) break;
+  }
+  const url = URL.createObjectURL(new Blob(parts, { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  harMessage = `Saved to your Downloads folder as ${filename}.${
+    harRedact.checked ? "" : " It contains passwords, cookies and tokens as they were sent — share it with care."
+  }`;
+}
+
+async function startHar(tabId: number): Promise<void> {
+  const permissions: chrome.permissions.Permissions = { permissions: ["debugger"] };
+  let granted = await chrome.permissions.contains(permissions);
+  if (!granted) {
+    // If the popup closes while the prompt is open, the service worker starts the recording.
+    await chrome.storage.session.set({ pendingHar: { tabId } });
+    granted = await chrome.permissions.request(permissions);
+    await chrome.storage.session.remove("pendingHar");
+  }
+  if (!granted) {
+    harMessage = "Chrome was not given permission to record, so nothing was recorded.";
+    return;
+  }
+  const result = await send<{ ok: boolean; error?: string }>({ type: "har-start", tabId });
+  if (!result.ok) harMessage = `Recording could not start: ${result.error ?? "unknown error"}`;
+}
+
+function initHar(tabId: number): void {
+  const refresh = async () => renderHar(await send<HarState>({ type: "har-state", tabId }));
+  const run = async (action: () => Promise<void>) => {
+    if (harBusy) return;
+    harBusy = true;
+    harBtn.disabled = true;
+    try {
+      await action();
+    } catch (err) {
+      harMessage = `Something went wrong: ${String((err as Error)?.message ?? err)}`;
+    } finally {
+      harBusy = false;
+      harBtn.disabled = false;
+      const keep = harMessage;
+      await refresh().catch(() => undefined);
+      if (keep && !harMessage) {
+        harMessage = keep;
+        await refresh().catch(() => undefined);
+      }
+    }
+  };
+
+  harBtn.addEventListener("click", () =>
+    run(async () => {
+      if (harStatus === "idle") {
+        await startHar(tabId);
+      } else {
+        if (harStatus === "recording") {
+          harNote.textContent = "Finishing the recording…";
+          await send<HarState>({ type: "har-stop", tabId });
+        }
+        await saveHar(tabId);
+      }
+    }),
+  );
+  harAgain.addEventListener("click", () =>
+    run(async () => {
+      await send({ type: "har-discard", tabId });
+      await startHar(tabId);
+    }),
+  );
+
+  void refresh().then(() => (harBtn.disabled = false));
+  setInterval(() => {
+    if (!harBusy) void refresh().catch(() => undefined);
+  }, 1000);
+}
+
 // Independent of the per-site switch: it only decides whether Chrome tells the extension the URL
 // of PayPal's checkout window.
 follow.addEventListener("change", async () => {
@@ -83,9 +213,11 @@ async function init(): Promise<void> {
     siteEl.textContent = "";
     checkbox.disabled = true;
     noteEl.textContent = "This page cannot be inspected (only http and https pages can).";
+    harNote.textContent = "Open the web page you want a network log of, then click this icon again.";
     return;
   }
   const tabId = tab.id;
+  initHar(tabId);
   siteEl.textContent = site;
   // The switch stays disabled until the real state is shown: a click before that would act on
   // the wrong state (and could switch an enabled site off).
