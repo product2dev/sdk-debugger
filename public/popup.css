@@ -60,3 +60,34 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 4px; border: 1px s
 footer { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 
 #follow-row { margin-top: 14px; }
+
+.har { padding: 14px; border-bottom: 1px solid var(--line); }
+.primary {
+  display: block;
+  width: 100%;
+  padding: 11px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--bg);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.primary:focus-visible, .link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary:disabled { opacity: 0.5; cursor: default; }
+.primary.recording { background: var(--error); }
+.primary.recording::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 8px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.check { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; font-size: 12px; cursor: pointer; }
+.check input { margin: 2px 0 0; flex: none; }
+.link { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }

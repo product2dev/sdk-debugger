@@ -102,7 +102,8 @@ test("redaction is on by default; show raw reveals captured values", async () =>
   let data = await waitForPanel(panel, hasSession);
   const instance = () => data.model.components.find((c) => c.api === "createInstance")!;
   const approve = () => data.model.components.flatMap((c) => c.invocations).find((i) => i.name === "onApprove")!;
-  expect((instance().config as any).clientToken).toMatch(/^\[redacted/);
+  // The client token, like the client ID, is public and never redacted.
+  expect((instance().config as any).clientToken).toContain("PLACEHOLDER-CLIENT-TOKEN");
   expect((approve().args[0] as any).payerId).toBe("[redacted]");
 
   const reports = () =>
@@ -113,19 +114,17 @@ test("redaction is on by default; show raw reveals captured values", async () =>
   const redacted = await reports();
   expect(redacted.markdown).toContain("Redaction:** on");
   for (const text of [redacted.markdown, redacted.json]) {
-    expect(text).not.toContain("PLACEHOLDER-CLIENT-TOKEN");
+    expect(text).toContain("PLACEHOLDER-CLIENT-TOKEN");
     expect(text).not.toContain("MOCKPAYER123");
   }
 
   await expect(panel.getByTestId("raw-toggle")).not.toBeChecked();
   await panel.getByTestId("raw-toggle").check();
-  data = await waitForPanel(panel, (d) => hasSession(d) && !String((d.model.components.find((c) => c.api === "createInstance")!.config as any).clientToken).startsWith("[redacted"));
-  expect((instance().config as any).clientToken).toContain("PLACEHOLDER-CLIENT-TOKEN");
+  data = await waitForPanel(panel, (d) => hasSession(d) && (d.model.components.flatMap((c) => c.invocations).find((i) => i.name === "onApprove")!.args[0] as any).payerId !== "[redacted]");
   expect((approve().args[0] as any).payerId).toBe("MOCKPAYER123");
   await expect(panel.locator(".banner")).toContainText("Raw values are shown");
   const raw = await reports();
   expect(raw.markdown).toContain("Redaction:** OFF");
-  expect(raw.markdown).toContain("PLACEHOLDER-CLIENT-TOKEN");
   expect(raw.json).toContain("MOCKPAYER123");
   expect(JSON.parse(raw.json).redacted).toBe(false);
 });
@@ -433,6 +432,8 @@ test("privacy: minimal permissions, and nothing is sent anywhere", async () => {
   expect(manifest.manifest_version).toBe(3);
   expect(manifest.permissions.sort()).toEqual(["activeTab", "scripting", "storage"]);
   expect(manifest.host_permissions).toBeUndefined();
+  // Asked for only when someone first records a network log from the popup.
+  expect(manifest.optional_permissions).toEqual(["debugger"]);
   expect(manifest.optional_host_permissions).toEqual(["http://*/*", "https://*/*"]);
   expect(manifest.content_scripts).toBeUndefined(); // registered at runtime, per enabled site
 

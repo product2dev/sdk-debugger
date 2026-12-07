@@ -22,8 +22,13 @@ const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
 const BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/g;
 const ACCESS_TOKEN_RE = /\bA21AA[A-Za-z0-9_-]{20,}/g;
 
+/**
+ * Client tokens are shown in full, like client IDs: they are issued for the browser, sit in the
+ * page for any visitor to read, and are what you need to see to debug the integration.
+ */
+const CLIENT_TOKEN_KEY_RE = /^(data-)?client[-_]?token$/i;
+
 const SECRET_ATTRS = new Set([
-  "data-client-token",
   "data-user-id-token",
   "data-sdk-client-token",
   "data-csp-nonce",
@@ -56,7 +61,7 @@ export function redactValue(value: Serialized, key?: string, parentKey?: string,
   if (value === null) return null;
   if (typeof value === "string") {
     if (key !== undefined) {
-      if (/^client[-_]?id$/i.test(key)) return value; // public, shown in full
+      if (/^client[-_]?id$/i.test(key) || CLIENT_TOKEN_KEY_RE.test(key)) return value; // public, shown in full
       if (SECRET_KEY_RE.test(key) && value.length > 0) return `[redacted ${value.length} chars]`;
       if ((inPii || isPersonKey(key, parentKey)) && value.length > 0) return "[redacted]";
     } else if (inPii && value.length > 0) {
@@ -89,12 +94,13 @@ export function redactValue(value: Serialized, key?: string, parentKey?: string,
 export function redactAttrs(attrs: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(attrs)) {
-    out[k] = SECRET_ATTRS.has(k.toLowerCase()) && v ? `[redacted ${v.length} chars]` : redactString(v);
+    if (CLIENT_TOKEN_KEY_RE.test(k)) out[k] = v;
+    else out[k] = SECRET_ATTRS.has(k.toLowerCase()) && v ? `[redacted ${v.length} chars]` : redactString(v);
   }
   return out;
 }
 
-function redactBody(body: string | undefined): string | undefined {
+export function redactBody(body: string | undefined): string | undefined {
   if (body === undefined) return undefined;
   try {
     const parsed = JSON.parse(body);

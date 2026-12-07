@@ -327,7 +327,28 @@ export type RuntimeMessage =
   | { type: "disable"; origin: string; tabId: number }
   | { type: "collect-scripts" }
   /** Panel → service worker: DevTools pages cannot message tabs themselves. */
-  | { type: "collect-scripts-for"; tabId: number };
+  | { type: "collect-scripts-for"; tabId: number }
+  /** Popup → service worker: the one-click network log (HAR) recording. */
+  | { type: "har-state"; tabId: number }
+  | { type: "har-start"; tabId: number }
+  | { type: "har-stop"; tabId: number }
+  | { type: "har-chunk"; tabId: number; raw: boolean; index: number }
+  | { type: "har-discard"; tabId: number };
+
+export interface HarState {
+  status: "idle" | "recording" | "ready";
+  requests: number;
+  startedAt?: number;
+  /** How a finished recording ended: by the button, by dismissing Chrome's debugging bar, or with the tab. */
+  ended?: "stopped" | "cancelled" | "closed";
+}
+
+/** A piece of a finished HAR file (it can be too large for one message). */
+export interface HarChunk {
+  chunk: string;
+  done: boolean;
+  filename: string;
+}
 
 export interface TabState {
   /** The optional paypal.com permission is granted, so PayPal's checkout window can be followed. */

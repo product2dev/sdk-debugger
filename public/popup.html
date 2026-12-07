@@ -9,6 +9,15 @@
     <header>
       <h1>PayPal Integration Inspector</h1>
     </header>
+    <section class="har" id="har">
+      <button type="button" id="har-btn" class="primary" disabled>Record &amp; download network log</button>
+      <p id="har-note" class="note" role="status"></p>
+      <label class="check">
+        <input type="checkbox" id="har-redact" checked />
+        Hide passwords, cookies and other private details (recommended)
+      </label>
+      <button type="button" id="har-again" class="link" hidden>Record a new one</button>
+    </section>
     <main>
       <p id="site" class="site"></p>
       <label class="toggle" id="toggle-row">

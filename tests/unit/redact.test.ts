@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { redactEvent, redactString, redactUrl, redactValue } from "../../src/shared/redact";
+import { redactAttrs, redactEvent, redactString, redactUrl, redactValue } from "../../src/shared/redact";
 import { Log } from "./helpers";
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
 
 describe("redaction", () => {
   it("redacts tokens by key", () => {
-    const out = redactValue({ clientToken: JWT, facilitatorAccessToken: "A21AAabc", userIdToken: "x.y.z", orderID: "5O190127TN364715T" }) as any;
-    expect(out.clientToken).toMatch(/^\[redacted \d+ chars\]$/);
+    const out = redactValue({ idToken: JWT, facilitatorAccessToken: "A21AAabc", userIdToken: "x.y.z", orderID: "5O190127TN364715T" }) as any;
+    expect(out.idToken).toMatch(/^\[redacted \d+ chars\]$/);
     expect(out.facilitatorAccessToken).toMatch(/^\[redacted/);
     expect(out.userIdToken).toMatch(/^\[redacted/);
     expect(out.orderID).toBe("5O190127TN364715T");
@@ -49,16 +49,19 @@ describe("redaction", () => {
     );
   });
 
-  it("leaves the client ID in full: it is public, not a secret", () => {
+  it("leaves the client ID and the client token in full: they are public, not secrets", () => {
     const url = "https://www.paypal.com/sdk/js?client-id=AZDxjDScFpQtjWTOUtWKbyN_bDt4OgqaF4eYXlewfBP4&currency=USD";
     expect(redactUrl(url)).toBe(url);
     const config = { clientId: "AZDxjDScFpQtjWTOUtWKbyN_bDt4OgqaF4eYXlewfBP4", clientToken: "abcdefghijklmnop", components: ["paypal-payments"] };
-    expect(redactValue(config)).toEqual({ ...config, clientToken: "[redacted 16 chars]" });
+    expect(redactValue(config)).toEqual(config);
+    // Also when the token is a JWT, which would otherwise be recognised by its shape.
+    expect(redactValue({ clientToken: JWT, client_token: JWT, other: JWT })).toEqual({ clientToken: JWT, client_token: JWT, other: "[token redacted]" });
+    expect(redactAttrs({ "data-client-token": JWT, "data-user-id-token": JWT })).toEqual({ "data-client-token": JWT, "data-user-id-token": `[redacted ${JWT.length} chars]` });
   });
 
   it("redacts script attributes, callback args and network bodies in events", () => {
     const log = new Log();
-    log.script("https://www.paypal.com/sdk/js?client-id=abc", { "data-client-token": JWT, "data-user-id-token": "id.token.value", "data-namespace": "pp" });
+    log.script("https://www.paypal.com/sdk/js?client-id=abc", { "data-sdk-client-token": JWT, "data-user-id-token": "id.token.value", "data-namespace": "pp" });
     const c = log.component("Buttons", {});
     log.callback(c, "onApprove", {
       args: [{ orderID: "ORDER1", payerID: "PAYER1", facilitatorAccessToken: "A21AAsecret" }],

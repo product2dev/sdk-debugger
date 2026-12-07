@@ -18,6 +18,8 @@ src/
                callback wrapping, fetch/XHR attribution, script observer
   content/     relay.ts — ISOLATED world: postMessage → chrome.runtime
   background/  sw.ts — per-tab buffer, registration of content scripts, badge
+               har-recorder.ts — chrome.debugger recording behind the popup's network-log button
+  har/         build.ts (protocol events → HAR 1.2) · redact.ts
   analysis/    model.ts (events → model) · lint.ts · static.ts (acorn) · sourcemap.ts ·
                pretty.ts (Prettier) · report.ts (Markdown / JSON)
   devtools/    devtools.html/ts — creates the "PayPal" panel
