@@ -144,13 +144,6 @@ chrome.runtime.onStartup.addListener(() => void syncRegistrations());
 chrome.permissions.onAdded.addListener(async () => {
   const { pendingEnable } = await chrome.storage.session.get("pendingEnable");
   const pending = pendingEnable as { site: string; tabId: number } | undefined;
-  // Same for the permission to record a network log.
-  const { pendingHar } = await chrome.storage.session.get("pendingHar");
-  const pendingTab = (pendingHar as { tabId: number } | undefined)?.tabId;
-  if (pendingTab !== undefined && (await chrome.permissions.contains({ permissions: ["debugger"] }).catch(() => false))) {
-    await chrome.storage.session.remove("pendingHar");
-    await startRecording(pendingTab).catch(() => undefined);
-  }
   if (pending && (await hasPermission(pending.site))) {
     await chrome.storage.session.remove("pendingEnable");
     await enableSite(pending.site, pending.tabId);

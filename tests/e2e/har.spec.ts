@@ -5,7 +5,6 @@ import type { Har } from "../../src/har/build";
 
 /**
  * The one-click network log: record from the popup, stop, and get a HAR file as a download.
- * The e2e build has the "debugger" permission up front (Playwright cannot click Chrome's prompt).
  */
 
 let h: Harness;
