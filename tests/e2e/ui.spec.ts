@@ -129,6 +129,45 @@ test("redaction is on by default; show raw reveals captured values", async () =>
   expect(JSON.parse(raw.json).redacted).toBe(false);
 });
 
+test("exports redact secrets in the page's address, wherever it appears", async () => {
+  const { page, tabId } = await openInspected(h, "v6-onetime");
+  // The address a buyer comes back to carries a token; inline scripts put it into stack traces too.
+  await page.goto(`${h.baseUrl}/v6-onetime/?token=EC-SECRET123&step=2`);
+  await scenarios["v6-onetime"](page);
+  const panel = await openPanel(h, tabId);
+  const data = await waitForPanel(panel, (d) => d.staticResult !== null && d.model.components.some((c) => c.invocations.length > 0));
+  // What the export is checked against: the capture does hold the address, in stack traces as well.
+  const stacks = await panel.evaluate(() => JSON.stringify((window as any).__ppi.events.map((e: any) => e.stack ?? [])));
+  expect(stacks).toContain("?token=EC-SECRET123");
+
+  const reports = () =>
+    panel.evaluate(async () => {
+      const p = (window as any).__ppi;
+      return { markdown: (await p.markdown()) as string, json: JSON.stringify(await p.json()) };
+    });
+  const redacted = await reports();
+  for (const text of [redacted.markdown, redacted.json]) {
+    expect(text).not.toContain("EC-SECRET123");
+    expect(text).toContain("/v6-onetime/?token=[redacted]&step=2");
+  }
+  // Redacting the addresses does not cost the report its code: call sites and findings are still there.
+  const json = JSON.parse(redacted.json);
+  expect(json.page).toBe(`${h.baseUrl}/v6-onetime/?token=[redacted]&step=2`);
+  expect(json.staticFindings.length).toBe(data.staticResult!.findings.filter((f) => f.relevance !== "weak").length);
+  expect(json.components.every((c: any) => c.callSite)).toBe(true);
+  expect(json.issues.map((i: any) => i.ruleId)).toEqual(data.issues.map((i) => i.ruleId));
+
+  await panel.getByTestId("raw-toggle").check();
+  await expect(panel.locator(".banner")).toContainText("Raw values are shown");
+  // (The panel publishes its new state a moment after the banner appears.)
+  await expect.poll(async () => (await reports()).markdown).toContain("Redaction:** OFF");
+  const raw = await reports();
+  expect(raw.markdown).toContain("?token=EC-SECRET123&step=2");
+  expect(raw.json).toContain("EC-SECRET123");
+  await panel.close();
+  await page.close();
+});
+
 test("request and response bodies are captured only when switched on", async () => {
   const { page, tabId } = await openInspected(h, "v5-server");
   const panel = await openPanel(h, tabId);

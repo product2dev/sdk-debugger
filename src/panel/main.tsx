@@ -12,7 +12,7 @@ import { originPattern } from "../shared/site";
 import { harFilename, type Har } from "../har/build";
 import { redactHar } from "../har/redact";
 import { linkHarToCallbacks } from "../har/link";
-import { analysePage, makeReportInput, packBundle } from "../bundle/collect";
+import { analysePage, makeReportInput, packBundle, redactForExport } from "../bundle/collect";
 import type { BundleNetwork } from "../bundle/build";
 
 const inDevtools = typeof chrome !== "undefined" && !!chrome.devtools?.inspectedWindow;
@@ -167,7 +167,13 @@ function App() {
     setFocus(nextFocus);
   }, []);
 
-  const buildReportInput = (): Promise<ReportInput> => makeReportInput(model, issues, staticResult, raw);
+  // Exports are written from a copy that is redacted further than the view: the page's address and
+  // the addresses in stack traces stay as they are on screen, because the code analysis matches on them.
+  const buildReportInput = (): Promise<ReportInput> => {
+    if (raw) return makeReportInput(model, issues, staticResult, true);
+    const safe = redactForExport(viewEvents, url, staticResult);
+    return makeReportInput(safe.model, runLint(safe.model, { staticFindings: safe.staticResult?.findings, now }), safe.staticResult, false);
+  };
 
   const doExport = async (format: "md" | "json", action: "copy" | "download") => {
     const input = await buildReportInput();

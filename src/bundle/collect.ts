@@ -53,8 +53,8 @@ function redactStackUrl(text: string): string {
 
 /**
  * Stack traces name the page's own address (for inline scripts), query string and all, and the
- * event redaction leaves them alone because the code analysis matches on them. Here the analysis
- * has already run on the raw capture, so they can go.
+ * event redaction leaves them alone because the code analysis matches on them. Once the analysis
+ * has run, they can go.
  */
 function redactStacks(events: StoredEvent[]): StoredEvent[] {
   return events.map((event) => {
@@ -70,6 +70,22 @@ function redactStacks(events: StoredEvent[]): StoredEvent[] {
 }
 
 /**
+ * What a redacted export is written from. `events` are already redacted the way the panel shows
+ * them; this also takes secrets out of the addresses the view keeps as they were (the page's own,
+ * and the ones in stack traces and code locations), which the code analysis needed intact.
+ */
+export function redactForExport(events: StoredEvent[], url: string, staticResult: StaticResult | null): { events: StoredEvent[]; url: string; model: Model; staticResult: StaticResult | null } {
+  const safeEvents = redactStacks(events);
+  const safeUrl = redactUrl(url);
+  return {
+    events: safeEvents,
+    url: safeUrl,
+    model: buildModel(safeEvents, safeUrl),
+    staticResult: staticResult && { ...staticResult, findings: staticResult.findings.map((f) => ({ ...f, scriptUrl: redactUrl(f.scriptUrl) })) },
+  };
+}
+
+/**
  * Analyses one captured page the way the panel does: the model, the code analysis and the checks.
  * `live` says the tab is still on this page, so its scripts can be read. The code analysis runs on
  * the capture as it was (it compares addresses); everything that goes into the bundle is built
@@ -78,13 +94,10 @@ function redactStacks(events: StoredEvent[]): StoredEvent[] {
 export async function analysePage(tabId: number, page: CapturedPage, raw: boolean, live: boolean): Promise<BundlePage> {
   const rawModel = buildModel(page.events, page.url);
   // Code analysis fetches the page's scripts; a bundle is still worth having if that is slow or fails.
-  let staticResult = rawModel.detected ? await withTimeout(runStaticAnalysis(tabId, rawModel, { live }), STATIC_TIMEOUT_MS) : null;
-  if (staticResult && !raw) {
-    staticResult = { ...staticResult, findings: staticResult.findings.map((f) => ({ ...f, scriptUrl: redactUrl(f.scriptUrl) })) };
-  }
-  const events = raw ? page.events : redactStacks(redactEvents(page.events));
-  const url = raw ? page.url : redactUrl(page.url);
-  const model = raw ? rawModel : buildModel(events, url);
+  const analysed = rawModel.detected ? await withTimeout(runStaticAnalysis(tabId, rawModel, { live }), STATIC_TIMEOUT_MS) : null;
+  const { events, url, model, staticResult } = raw
+    ? { events: page.events, url: page.url, model: rawModel, staticResult: analysed }
+    : redactForExport(redactEvents(page.events), page.url, analysed);
   const issues = runLint(model, { staticFindings: staticResult?.findings });
   return { url, events, input: await makeReportInput(model, issues, staticResult, raw) };
 }
