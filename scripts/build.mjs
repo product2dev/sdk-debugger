@@ -39,6 +39,8 @@ await build({
     devtools: "src/devtools/devtools.ts",
     panel: "src/panel/main.tsx",
     popup: "src/popup/popup.ts",
+    // The debug bundle's builder; the popup loads it only when a bundle is saved.
+    bundle: "src/bundle/collect.ts",
   },
   absWorkingDir: root,
   outdir,

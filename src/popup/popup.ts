@@ -1,10 +1,11 @@
-import type { HarChunk, HarState, RuntimeMessage, TabState } from "../shared/events";
+import type { CapturedPage, HarChunk, HarState, RecordingKind, RuntimeMessage, TabState } from "../shared/events";
 import { originPattern, siteKey } from "../shared/site";
 import { PAYPAL_WINDOW_ORIGINS } from "../shared/paypal-url";
 
 /**
- * Toolbar popup: per-site enable toggle and a quick status. Enabling asks Chrome for access to
- * this one site, registers the instrumentation for it and reloads the tab.
+ * Toolbar popup: records a debug bundle (or a network log alone), and has the per-site enable
+ * toggle and a quick status. Enabling asks Chrome for access to this one site, registers the
+ * instrumentation for it and reloads the tab.
  */
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -62,34 +63,41 @@ function renderState(state: TabState): void {
 }
 
 // --------------------------------------------------------------------------------------------
-// Network log (HAR): record, stop, save. Works without enabling the inspector on the site.
+// Recording: the debug bundle (inspector capture and network log in one .zip), or the network log
+// (HAR) alone, which works without enabling the inspector on the site.
 // --------------------------------------------------------------------------------------------
 
-const harBtn = $<HTMLButtonElement>("har-btn");
+const recordBtn = $<HTMLButtonElement>("record-btn");
 const harNote = $("har-note");
 const harRedact = $<HTMLInputElement>("har-redact");
+const harOnly = $<HTMLButtonElement>("har-only");
 const harAgain = $<HTMLButtonElement>("har-again");
 let harStatus: HarState["status"] = "idle";
+let harKind: RecordingKind = "bundle";
 let harBusy = false;
 /** A message that should stay up until the state changes (a failure, or "saved"). */
 let harMessage = "";
 
-const HAR_IDLE_NOTE =
-  "Saves everything this page loads and sends into one file (a “HAR” file) that you can share with support. The page reloads when recording starts.";
+const IDLE_NOTE =
+  "Records what the PayPal SDK does on this page and everything the page loads and sends, and saves both as one .zip file to send to the SDK team. Chrome asks for access to this site the first time. The page reloads when recording starts.";
 
 function renderHar(state: HarState): void {
   if (state.status !== harStatus) harMessage = "";
   harStatus = state.status;
+  harKind = state.kind ?? "bundle";
+  const bundle = harKind === "bundle";
   const n = `${state.requests} request${state.requests === 1 ? "" : "s"}`;
-  harBtn.classList.toggle("recording", state.status === "recording");
+  recordBtn.classList.toggle("recording", state.status === "recording");
   harAgain.hidden = state.status !== "ready";
+  harOnly.hidden = state.status === "recording" || (state.status === "ready" && !bundle);
   if (state.status === "recording") {
-    harBtn.textContent = "Stop & download";
+    recordBtn.textContent = "Stop & download";
     harNote.textContent =
       harMessage ||
       `Recording… ${n} so far. Use the page as usual, then come back here and stop. Chrome shows a “started debugging this browser” bar while recording — that is expected; closing it ends the recording.`;
   } else if (state.status === "ready") {
-    harBtn.textContent = "Download network log";
+    recordBtn.textContent = bundle ? "Download debug bundle" : "Download network log";
+    harOnly.textContent = "Download the network log only (.har)";
     const why =
       state.ended === "cancelled"
         ? "Recording ended because Chrome’s debugging bar was closed. "
@@ -98,22 +106,14 @@ function renderHar(state: HarState): void {
           : "";
     harNote.textContent = harMessage || `${why}${n} recorded and ready to save.`;
   } else {
-    harBtn.textContent = "Record & download network log";
-    harNote.textContent = harMessage || HAR_IDLE_NOTE;
+    recordBtn.textContent = "Record debug bundle";
+    harOnly.textContent = "Record the network log only (.har)";
+    harNote.textContent = harMessage || IDLE_NOTE;
   }
 }
 
-async function saveHar(tabId: number): Promise<void> {
-  const parts: string[] = [];
-  let filename = "network-log.har";
-  for (let index = 0; ; index++) {
-    const piece = await send<HarChunk | null>({ type: "har-chunk", tabId, raw: !harRedact.checked, index });
-    if (!piece) throw new Error("The recording is no longer available. Please record again.");
-    parts.push(piece.chunk);
-    filename = piece.filename;
-    if (piece.done) break;
-  }
-  const url = URL.createObjectURL(new Blob(parts, { type: "application/json" }));
+function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
@@ -121,9 +121,53 @@ async function saveHar(tabId: number): Promise<void> {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  harMessage = `Saved to your Downloads folder as ${filename}.${
-    harRedact.checked ? "" : " It contains passwords, cookies and tokens as they were sent — share it with care."
-  }`;
+}
+
+const RAW_WARNING = " It contains passwords, cookies and tokens as they were sent — share it with care.";
+
+/** The finished network log, fetched from the service worker in pieces. */
+async function fetchHar(tabId: number, raw: boolean): Promise<{ parts: string[]; filename: string; linked: number }> {
+  const parts: string[] = [];
+  for (let index = 0; ; index++) {
+    const piece = await send<HarChunk | null>({ type: "har-chunk", tabId, raw, index });
+    if (!piece) throw new Error("The recording is no longer available. Please record again.");
+    parts.push(piece.chunk);
+    if (piece.done) return { parts, filename: piece.filename, linked: piece.linked };
+  }
+}
+
+async function saveHar(tabId: number): Promise<void> {
+  const raw = !harRedact.checked;
+  const { parts, filename } = await fetchHar(tabId, raw);
+  saveBlob(new Blob(parts, { type: "application/json" }), filename);
+  harMessage = `Saved to your Downloads folder as ${filename}.${raw ? RAW_WARNING : ""}`;
+}
+
+async function saveBundle(tabId: number): Promise<void> {
+  const raw = !harRedact.checked;
+  harNote.textContent = "Building the bundle… keep this window open.";
+  const state = await send<HarState>({ type: "har-state", tabId });
+  const har = await fetchHar(tabId, raw);
+  const pages = await send<CapturedPage[]>({ type: "bundle-pages", tabId });
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+  // Loaded on demand: it carries the code analysis, which the popup otherwise has no use for.
+  const { buildRecordedBundle } = (await import(chrome.runtime.getURL("bundle.js"))) as typeof import("../bundle/collect");
+  const bundle = await buildRecordedBundle({
+    tabId,
+    tabUrl: tab?.url,
+    pages,
+    network: { source: "recording", text: har.parts, requests: state.requests, linked: har.linked },
+    raw,
+    recording: state.startedAt === undefined ? undefined : { startedAt: state.startedAt, ended: state.ended },
+  });
+  saveBlob(bundle.blob, bundle.filename);
+  const missing =
+    bundle.pages === 0
+      ? " The inspector was not running on this site, so it holds the network log only."
+      : bundle.detected
+        ? ""
+        : " No PayPal SDK was seen on the page.";
+  harMessage = `Saved to your Downloads folder as ${bundle.filename}.${missing}${raw ? RAW_WARNING : ""}`;
 }
 
 async function startHar(tabId: number): Promise<void> {
@@ -131,19 +175,38 @@ async function startHar(tabId: number): Promise<void> {
   if (!result.ok) harMessage = `Recording could not start: ${result.error ?? "unknown error"}`;
 }
 
-function initHar(tabId: number): void {
+/** Asks for access to the site (the inspector needs it), then starts the inspector and the recording together. */
+async function startBundle(tabId: number, site: string): Promise<void> {
+  const origins = [originPattern(site)];
+  let granted = await chrome.permissions.contains({ origins });
+  if (!granted) {
+    // If the popup closes while the prompt is open, the service worker starts the recording.
+    await chrome.storage.session.set({ pendingEnable: { site, tabId, record: true } });
+    granted = await chrome.permissions.request({ origins });
+    await chrome.storage.session.remove("pendingEnable");
+  }
+  if (!granted) {
+    await startHar(tabId);
+    harMessage ||= "Access to this site was not granted, so only the network log is being recorded.";
+    return;
+  }
+  const result = await send<{ ok: boolean; error?: string }>({ type: "bundle-start", tabId, origin: site });
+  if (!result.ok) harMessage = `Recording could not start: ${result.error ?? "unknown error"}`;
+}
+
+function initHar(tabId: number, site: string): void {
   const refresh = async () => renderHar(await send<HarState>({ type: "har-state", tabId }));
   const run = async (action: () => Promise<void>) => {
     if (harBusy) return;
     harBusy = true;
-    harBtn.disabled = true;
+    recordBtn.disabled = harOnly.disabled = harAgain.disabled = true;
     try {
       await action();
     } catch (err) {
       harMessage = `Something went wrong: ${String((err as Error)?.message ?? err)}`;
     } finally {
       harBusy = false;
-      harBtn.disabled = false;
+      recordBtn.disabled = harOnly.disabled = harAgain.disabled = false;
       const keep = harMessage;
       await refresh().catch(() => undefined);
       if (keep && !harMessage) {
@@ -153,27 +216,32 @@ function initHar(tabId: number): void {
     }
   };
 
-  harBtn.addEventListener("click", () =>
+  recordBtn.addEventListener("click", () =>
     run(async () => {
       if (harStatus === "idle") {
-        await startHar(tabId);
-      } else {
-        if (harStatus === "recording") {
-          harNote.textContent = "Finishing the recording…";
-          await send<HarState>({ type: "har-stop", tabId });
-        }
-        await saveHar(tabId);
+        await startBundle(tabId, site);
+        return;
       }
+      let kind = harKind;
+      if (harStatus === "recording") {
+        harNote.textContent = "Finishing the recording…";
+        kind = (await send<HarState>({ type: "har-stop", tabId })).kind ?? kind;
+      }
+      if (kind === "bundle") await saveBundle(tabId);
+      else await saveHar(tabId);
     }),
   );
+  harOnly.addEventListener("click", () => run(() => (harStatus === "idle" ? startHar(tabId) : saveHar(tabId))));
   harAgain.addEventListener("click", () =>
     run(async () => {
+      const kind = harKind;
       await send({ type: "har-discard", tabId });
-      await startHar(tabId);
+      if (kind === "bundle") await startBundle(tabId, site);
+      else await startHar(tabId);
     }),
   );
 
-  void refresh().then(() => (harBtn.disabled = false));
+  void refresh().then(() => (recordBtn.disabled = harOnly.disabled = false));
   setInterval(() => {
     if (!harBusy) void refresh().catch(() => undefined);
   }, 1000);
@@ -201,11 +269,11 @@ async function init(): Promise<void> {
     siteEl.textContent = "";
     checkbox.disabled = true;
     noteEl.textContent = "This page cannot be inspected (only http and https pages can).";
-    harNote.textContent = "Open the web page you want a network log of, then click this icon again.";
+    harNote.textContent = "Open the web page you want to record, then click this icon again.";
     return;
   }
   const tabId = tab.id;
-  initHar(tabId);
+  initHar(tabId, site);
   siteEl.textContent = site;
   // The switch stays disabled until the real state is shown: a click before that would act on
   // the wrong state (and could switch an enabled site off).

@@ -5,13 +5,15 @@ import { redactEvents } from "../shared/redact";
 import { buildModel } from "../analysis/model";
 import { countIssues, runLint } from "../analysis/lint";
 import { buildJsonReport, buildMarkdownReport, type ReportInput } from "../analysis/report";
-import { prettyPrint } from "../analysis/pretty";
 import { runStaticAnalysis, type StaticResult } from "./static-runner";
 import { CodeTab, ComponentsTab, IssuesTab, SdkLoadTab, SummaryTab, TimelineTab, type Focus, type TabId, type ViewProps } from "./tabs";
-import { copyText, downloadText } from "./ui";
+import { copyText, downloadBlob, downloadText } from "./ui";
 import { originPattern } from "../shared/site";
 import { harFilename, type Har } from "../har/build";
 import { redactHar } from "../har/redact";
+import { linkHarToCallbacks } from "../har/link";
+import { analysePage, makeReportInput, packBundle, redactForExport } from "../bundle/collect";
+import type { BundleNetwork } from "../bundle/build";
 
 const inDevtools = typeof chrome !== "undefined" && !!chrome.devtools?.inspectedWindow;
 const tabId: number | undefined = inDevtools
@@ -165,26 +167,12 @@ function App() {
     setFocus(nextFocus);
   }, []);
 
-  const buildReportInput = async (): Promise<ReportInput> => {
-    const prettySources: Record<string, string> = {};
-    await Promise.all(
-      model.components.flatMap((c) =>
-        c.callbacks.map(async (cb) => {
-          prettySources[`${c.uid}:${cb.name}`] = await prettyPrint(cb.source);
-        }),
-      ),
-    );
-    const callSites: ReportInput["callSites"] = {};
-    for (const [uid, link] of Object.entries(staticResult?.links ?? {})) callSites[uid] = link.original;
-    return {
-      model,
-      issues,
-      findings: (staticResult?.findings ?? []).filter((f) => f.relevance !== "weak"),
-      callSites,
-      prettySources,
-      redacted: !raw,
-      generatedAt: new Date().toISOString(),
-    };
+  // Exports are written from a copy that is redacted further than the view: the page's address and
+  // the addresses in stack traces stay as they are on screen, because the code analysis matches on them.
+  const buildReportInput = (): Promise<ReportInput> => {
+    if (raw) return makeReportInput(model, issues, staticResult, true);
+    const safe = redactForExport(viewEvents, url, staticResult);
+    return makeReportInput(safe.model, runLint(safe.model, { staticFindings: safe.staticResult?.findings, now }), safe.staticResult, false);
   };
 
   const doExport = async (format: "md" | "json", action: "copy" | "download") => {
@@ -222,6 +210,37 @@ function App() {
       }
       setTimeout(() => setExportNote(""), 4000);
     });
+  };
+
+  // Everything in one .zip: the report, the events behind it and the network log DevTools has.
+  const downloadBundle = async () => {
+    setExportNote("Building the debug bundle…");
+    try {
+      // Analysed afresh rather than taken from the view, so the page's address is redacted too.
+      const analysed = await analysePage(tabId!, { url, events }, raw, true);
+      let network: BundleNetwork | undefined;
+      if (canDownloadHar) {
+        const har = await new Promise<Har>((resolve) => chrome.devtools.network.getHAR((log) => resolve({ log } as unknown as Har)));
+        if (har.log?.entries?.length) {
+          // Linked before redaction, while the URLs on both sides are still as they were sent.
+          const linked = linkHarToCallbacks(har, [events]);
+          network = { source: "devtools", text: JSON.stringify(raw ? har : redactHar(har), null, 1), requests: har.log.entries.length, linked };
+        }
+      }
+      const bundle = await packBundle({
+        pages: [analysed],
+        network,
+        redacted: !raw,
+        generatedAt: analysed.input.generatedAt,
+        extension: { name: chrome.runtime.getManifest().name, version: chrome.runtime.getManifest().version },
+        userAgent: navigator.userAgent,
+      });
+      downloadBlob(bundle.filename, bundle.blob);
+      setExportNote(`Debug bundle downloaded${raw ? " (not redacted)" : ""}`);
+    } catch (err) {
+      setExportNote(`Could not build the bundle: ${String((err as Error)?.message ?? err)}`);
+    }
+    setTimeout(() => setExportNote(""), 4000);
   };
 
   // Hooks for the end-to-end tests (and handy from the console).
@@ -311,6 +330,14 @@ function App() {
           <details class="menu">
             <summary class="btn small" data-testid="export-menu">Export</summary>
             <div class="menu-items">
+              <button
+                type="button"
+                onClick={downloadBundle}
+                data-testid="download-bundle"
+                title="One .zip with the report, the captured events and the network log DevTools has seen (no response bodies). For a complete network log, record from the extension's toolbar popup."
+              >
+                Download debug bundle (.zip)
+              </button>
               <button type="button" onClick={() => doExport("md", "copy")} data-testid="copy-md">Copy Markdown report</button>
               <button type="button" onClick={() => doExport("md", "download")}>Download Markdown</button>
               <button type="button" onClick={() => doExport("json", "copy")} data-testid="copy-json">Copy JSON report</button>

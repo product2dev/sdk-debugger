@@ -105,7 +105,12 @@ async function collectFromPage(tabId: number): Promise<CollectedScripts | null> 
   }
 }
 
-export async function runStaticAnalysis(tabId: number, model: Model): Promise<StaticResult> {
+/**
+ * `live: false` is for a page the tab has since left (an earlier page of a recording): the tab's
+ * current scripts are someone else's, so only the scripts its call stacks point at are read.
+ */
+export async function runStaticAnalysis(tabId: number, model: Model, options: { live?: boolean } = {}): Promise<StaticResult> {
+  const live = options.live !== false;
   if (!wasmReady) {
     try {
       initSourceMapWasm(chrome.runtime.getURL("mappings.wasm"));
@@ -115,10 +120,10 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
     wasmReady = true;
   }
 
-  const resources = await getDevtoolsResources();
+  const resources = live ? await getDevtoolsResources() : [];
   const byUrl = new Map<string, Resource>();
   for (const r of resources) byUrl.set(r.url, r);
-  const collected = await collectFromPage(tabId);
+  const collected = live ? await collectFromPage(tabId) : null;
   const pageUrl = collected?.pageUrl || model.pageUrl;
 
   const getContent = async (url: string): Promise<string | null> => {
@@ -283,6 +288,6 @@ export async function runStaticAnalysis(tabId: number, model: Model): Promise<St
     links,
     ranAt: Date.now(),
     source: resources.length ? "devtools" : "fetch",
-    error: !collected && resources.length === 0 ? "Could not read the page's scripts. Reload the page with the inspector enabled." : undefined,
+    error: live && !collected && resources.length === 0 ? "Could not read the page's scripts. Reload the page with the inspector enabled." : undefined,
   };
 }
