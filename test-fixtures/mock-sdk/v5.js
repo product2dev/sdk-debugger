@@ -91,9 +91,20 @@
             button.addEventListener("click", function () {
               instance.__click();
             });
-            el.appendChild(button);
+            // Like the real SDK: one `.paypal-buttons` element holding the button's iframe, its
+            // pre-render placeholder and a close detector.
+            var wrapper = document.createElement("div");
+            wrapper.className = "paypal-buttons paypal-buttons-context-iframe";
+            ["__zoid__paypal_buttons__mock", "__zoid_prerender_frame__paypal_buttons_mock", "__detect_close_uid_mock"].forEach(function (name) {
+              var frame = document.createElement("iframe");
+              frame.name = name;
+              frame.style.display = "none";
+              wrapper.appendChild(frame);
+            });
+            wrapper.appendChild(button);
+            el.appendChild(wrapper);
             state.container = el;
-            state.element = button;
+            state.element = wrapper;
             if (config.onInit) config.onInit({}, makeActions("init", state));
             resolve();
           }, 5);

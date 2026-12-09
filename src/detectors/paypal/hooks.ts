@@ -569,11 +569,19 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
     try {
       const own = win.location.hostname;
       const counts = new Map<string, number>();
-      let paypalButtons = 0;
+      // One rendered button is a `.paypal-buttons` element holding several iframes (the button
+      // itself, its pre-render placeholder and a close detector), so containers are counted, not
+      // iframes. (Checked against v5 5.0.585.)
+      const buttonContainers = new Set<Element>();
       for (const el of Array.from(win.document.querySelectorAll("iframe"))) {
         const frame = el as HTMLIFrameElement;
-        if (/^__zoid__paypal_buttons/.test(frame.name) || frame.parentElement?.classList.contains("paypal-buttons")) {
-          paypalButtons++;
+        const parent = frame.parentElement;
+        if (parent?.classList.contains("paypal-buttons")) {
+          buttonContainers.add(parent);
+          continue;
+        }
+        if (/^__zoid__paypal_buttons/.test(frame.name)) {
+          buttonContainers.add(frame);
           continue;
         }
         let url: URL;
@@ -591,6 +599,7 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
         counts.set(site, (counts.get(site) ?? 0) + 1);
       }
       const sites = Array.from(counts, ([site, count]) => ({ site, count })).sort((a, b) => a.site.localeCompare(b.site)).slice(0, 20);
+      const paypalButtons = buttonContainers.size;
       const signature = JSON.stringify([sites, paypalButtons]);
       if (signature !== frameSignature && (frameSignature !== "" || sites.length > 0 || paypalButtons > 0)) {
         frameSignature = signature;
