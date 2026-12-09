@@ -63,9 +63,6 @@ if (e2e) {
   // fixture hosts up front. Nothing else differs from the real build.
   manifest.name += " (e2e)";
   // paypal.com stands in for the optional "Follow the PayPal window" permission.
-  // Likewise the optional permission behind "Record & download network log".
-  manifest.permissions = [...manifest.permissions, "debugger"];
-  manifest.optional_permissions = manifest.optional_permissions.filter((p) => p !== "debugger");
   manifest.host_permissions = ["http://localhost/*", "http://127.0.0.1/*", "https://*.paypal.com/*"];
 }
 await writeFile(path.join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2));

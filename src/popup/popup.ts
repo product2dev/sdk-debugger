@@ -127,18 +127,6 @@ async function saveHar(tabId: number): Promise<void> {
 }
 
 async function startHar(tabId: number): Promise<void> {
-  const permissions: chrome.permissions.Permissions = { permissions: ["debugger"] };
-  let granted = await chrome.permissions.contains(permissions);
-  if (!granted) {
-    // If the popup closes while the prompt is open, the service worker starts the recording.
-    await chrome.storage.session.set({ pendingHar: { tabId } });
-    granted = await chrome.permissions.request(permissions);
-    await chrome.storage.session.remove("pendingHar");
-  }
-  if (!granted) {
-    harMessage = "Chrome was not given permission to record, so nothing was recorded.";
-    return;
-  }
   const result = await send<{ ok: boolean; error?: string }>({ type: "har-start", tabId });
   if (!result.ok) harMessage = `Recording could not start: ${result.error ?? "unknown error"}`;
 }

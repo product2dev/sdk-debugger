@@ -4,8 +4,8 @@ import { redactHar } from "../har/redact";
 
 /**
  * Records a tab's network traffic through chrome.debugger and turns it into a HAR file, so a user
- * can get one without opening DevTools. Needs the optional "debugger" permission, which the popup
- * asks for the first time the button is used. While a recording runs Chrome shows its "started
+ * can get one without opening DevTools. Needs the "debugger" permission, which Chrome does not allow
+ * to be optional, so it is granted at install. While a recording runs Chrome shows its "started
  * debugging this browser" bar; dismissing that bar ends the recording (what was captured is kept).
  *
  * Recordings live in memory only: they hold cookies and bodies, so they are never written to
@@ -168,7 +168,7 @@ function handleTabCreated(tab: chrome.tabs.Tab): void {
   track(recording, attachTab(recording, tabId));
 }
 
-/** The debugger API only exists once the permission is granted, so listeners are added late. */
+/** Adds the debugger listeners once. */
 function listen(): boolean {
   if (!chrome.debugger) return false;
   if (listening) return true;

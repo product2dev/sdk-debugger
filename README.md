@@ -45,8 +45,7 @@ Support teams often ask for a "HAR file": a record of everything a page loaded a
 one without opening DevTools:
 
 1. Open the page and click the extension's toolbar icon.
-2. Click **Record & download network log**. The first time, Chrome asks for permission to "access
-   the page debugger backend"; allow it. The page reloads and recording starts.
+2. Click **Record & download network log**. The page reloads and recording starts.
 3. Use the page until you have seen the problem. While recording, Chrome shows a bar saying the
    extension "started debugging this browser" and the toolbar icon says **REC**. Both are expected.
    Closing that bar ends the recording (what was recorded so far is kept).
@@ -172,11 +171,13 @@ The merchant's checkout must behave identically, so:
 
 ## Privacy
 
-- Permissions: `scripting`, `storage`, `activeTab`. Host access is optional and requested per site
-  when you enable it. No content scripts are declared in the manifest.
-- `debugger` is an optional permission, requested the first time you record a network log from the
-  popup and used for nothing else. The debugger is attached only while a recording runs. A network
-  log is saved to your own disk and sent nowhere.
+- Permissions: `scripting`, `storage`, `activeTab`, `debugger`. Host access is optional and
+  requested per site when you enable it. No content scripts are declared in the manifest.
+- `debugger` is used only to record a network log from the popup. Chrome does not allow it to be an
+  optional permission, so it is granted at install, where Chrome describes it as "Access the page
+  debugger backend" and "Read and change all your data on all websites". The debugger is attached
+  only while a recording runs, and only to the tab you record. A network log is saved to your own
+  disk and sent nowhere.
 - No analytics, no remote code, no servers. The service worker and content scripts contain no
   network calls at all. The panel re-fetches a page's own scripts and source maps only when DevTools
   cannot supply them.
@@ -256,9 +257,9 @@ First time only: `npx playwright install chromium`.
   integration pattern, that pages behave identically with and without the extension, the popup,
   badge, panel and exports, recording and downloading a network log, and the panel inside real
   DevTools.
-- The e2e build (`dist-e2e/`) is the same code with `localhost` host permission and the `debugger`
-  permission granted in the manifest, because Playwright cannot click Chrome's permission prompt.
-  The prompt itself is the one step that is not automated.
+- The e2e build (`dist-e2e/`) is the same code with `localhost` host permission granted in the
+  manifest, because Playwright cannot click Chrome's permission prompt. The prompt itself is the
+  one step that is not automated.
 - To put your own sandbox credentials into the fixtures, see
   [`test-fixtures/README.md`](test-fixtures/README.md).
 
