@@ -1,6 +1,7 @@
-import type { HarChunk, HarState } from "../shared/events";
+import type { HarChunk, HarState, RecordingKind, StoredEvent } from "../shared/events";
 import { HarLog, harFilename, type Har } from "../har/build";
 import { redactHar } from "../har/redact";
+import { linkHarToCallbacks } from "../har/link";
 
 /**
  * Records a tab's network traffic through chrome.debugger and turns it into a HAR file, so a user
@@ -15,6 +16,7 @@ import { redactHar } from "../har/redact";
 interface Recording {
   /** The tab the user started recording on. */
   tabId: number;
+  kind: RecordingKind;
   /** That tab plus the windows it opened (PayPal's checkout window). */
   attached: Set<number>;
   log: HarLog;
@@ -27,9 +29,11 @@ interface Finished {
   har: Har;
   filename: string;
   requests: number;
+  kind: RecordingKind;
+  startedAt: number;
   ended: NonNullable<HarState["ended"]>;
   /** The serialized file, kept while the popup fetches it in pieces. */
-  text?: { raw: boolean; value: string };
+  text?: { raw: boolean; value: string; linked: number };
 }
 
 const CHUNK_CHARS = 4_000_000;
@@ -53,9 +57,9 @@ export function isRecording(tabId: number): boolean {
 
 export function harState(tabId: number): HarState {
   const recording = recordings.get(tabId);
-  if (recording) return { status: "recording", requests: recording.log.requestCount, startedAt: recording.startedAt };
+  if (recording) return { status: "recording", kind: recording.kind, requests: recording.log.requestCount, startedAt: recording.startedAt };
   const done = finished.get(tabId);
-  if (done) return { status: "ready", requests: done.requests, ended: done.ended };
+  if (done) return { status: "ready", kind: done.kind, requests: done.requests, startedAt: done.startedAt, ended: done.ended };
   return { status: "idle", requests: 0 };
 }
 
@@ -142,6 +146,8 @@ function finish(recording: Recording, ended: Finished["ended"]): void {
     har,
     filename: harFilename(recording.url, new Date(recording.startedAt)),
     requests: har.log.entries.length,
+    kind: recording.kind,
+    startedAt: recording.startedAt,
     ended,
   });
   onChange(recording.tabId);
@@ -179,11 +185,12 @@ function listen(): boolean {
   return true;
 }
 
-async function begin(tabId: number): Promise<void> {
+async function begin(tabId: number, kind: RecordingKind): Promise<void> {
   if (!listen()) throw new Error("Chrome has not granted permission to record yet.");
   const tab = await chrome.tabs.get(tabId);
   const recording: Recording = {
     tabId,
+    kind,
     attached: new Set(),
     log: new HarLog(),
     url: tab.url ?? "",
@@ -205,11 +212,11 @@ async function begin(tabId: number): Promise<void> {
   await chrome.tabs.reload(tabId).catch(() => undefined);
 }
 
-export function startRecording(tabId: number): Promise<void> {
+export function startRecording(tabId: number, kind: RecordingKind = "har"): Promise<void> {
   if (recordings.has(tabId)) return Promise.resolve();
   let pending = starting.get(tabId);
   if (!pending) {
-    pending = begin(tabId).finally(() => starting.delete(tabId));
+    pending = begin(tabId, kind).finally(() => starting.delete(tabId));
     starting.set(tabId, pending);
   }
   return pending;
@@ -227,18 +234,24 @@ export async function stopRecording(tabId: number): Promise<HarState> {
   return harState(tabId);
 }
 
-/** One piece of the finished file. The popup asks for them in order and saves the result. */
-export function harChunk(tabId: number, raw: boolean, index: number): HarChunk | null {
+/**
+ * One piece of the finished file. The popup asks for them in order and saves the result. `pages` is
+ * what the inspector captured during the recording: requests made inside PayPal callbacks are
+ * marked with the callback (before redaction, so the URLs still match).
+ */
+export function harChunk(tabId: number, raw: boolean, index: number, pages: StoredEvent[][] = []): HarChunk | null {
   const done = finished.get(tabId);
   if (!done) return null;
-  if (!done.text || done.text.raw !== raw) {
-    done.text = { raw, value: JSON.stringify(raw ? done.har : redactHar(done.har), null, 1) };
+  if (!done.text || done.text.raw !== raw || index === 0) {
+    const linked = linkHarToCallbacks(done.har, pages);
+    done.text = { raw, linked, value: JSON.stringify(raw ? done.har : redactHar(done.har), null, 1) };
   }
+  const { value, linked } = done.text;
   const start = index * CHUNK_CHARS;
-  const last = start + CHUNK_CHARS >= done.text.value.length;
-  const chunk = done.text.value.slice(start, start + CHUNK_CHARS);
+  const last = start + CHUNK_CHARS >= value.length;
+  const chunk = value.slice(start, start + CHUNK_CHARS);
   if (last) done.text = undefined;
-  return { chunk, done: last, filename: done.filename };
+  return { chunk, done: last, filename: done.filename, linked };
 }
 
 export function discardRecording(tabId: number): void {

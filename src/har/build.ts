@@ -66,6 +66,20 @@ export interface HarEntry {
   serverIPAddress?: string;
   _resourceType?: string;
   _fromCache?: boolean;
+  /** Set when the page made this request from inside a PayPal callback (see har/link.ts). */
+  _paypalInspector?: HarCallbackLink;
+}
+
+export interface HarCallbackLink {
+  /** The callback the request was made in, e.g. `createOrder`. */
+  callback: string;
+  /** `sync` is certain; `pending` and `adopted` are likely (see NetworkEvent). */
+  attribution: "sync" | "pending" | "adopted";
+  /** Which page of the recording, counted from 1: `pages[page - 1]` in the bundle's capture.json. */
+  page: number;
+  /** The component's `id` in that page's capture. */
+  component?: string;
+  invocationId?: number;
 }
 
 export interface HarPage {

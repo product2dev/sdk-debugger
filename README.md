@@ -39,20 +39,50 @@ and warnings.
 The inspector does nothing on a site until you enable it there, and enabling always reloads the
 tab, because it has to be in place before the page's own scripts run.
 
-## Getting a network log (HAR file)
+## Sending a debug bundle to the SDK team
 
-Support teams often ask for a "HAR file": a record of everything a page loaded and sent. You can get
-one without opening DevTools:
+A debug bundle is one `.zip` file with everything the extension knows about a checkout: what the
+inspector captured (the SDK setup, every callback run, the issues found) and the network log (a
+"HAR" file) of the same page load. You do not need DevTools to make one:
 
-1. Open the page and click the extension's toolbar icon.
-2. Click **Record & download network log**. The page reloads and recording starts.
-3. Use the page until you have seen the problem. While recording, Chrome shows a bar saying the
-   extension "started debugging this browser" and the toolbar icon says **REC**. Both are expected.
-   Closing that bar ends the recording (what was recorded so far is kept).
+1. Open the merchant's page and click the extension's toolbar icon.
+2. Click **Record debug bundle**. The first time on a site, Chrome asks for access to it (the
+   inspector needs that; the site then stays enabled). The page reloads once, with the inspector
+   and the recording both running.
+3. Go through the checkout until you have seen the problem. While recording, Chrome shows a bar
+   saying the extension "started debugging this browser" and the toolbar icon says **REC**. Both are
+   expected. Closing that bar ends the recording (what was recorded so far is kept).
 4. Click the toolbar icon again and click **Stop & download**. The file
-   (`network-log-<site>-<date>-<time>.har`) lands in your Downloads folder.
+   (`paypal-debug-<site>-<date>-<time>.zip`) lands in your Downloads folder.
 
-This works on any http or https page and does not need **Enable on this site**.
+What is in it:
+
+| File | Contents |
+|---|---|
+| `report.md` | The integration report: summary, issues with their evidence, SDK loads, components, callbacks and the page's PayPal code. Read this first. |
+| `capture.json` | The same report as data, one entry in `pages` per page of the recording, each with the raw events the inspector captured. |
+| `network.har` | The network log. Opens in the Network tab of any browser's developer tools. Requests the page made inside a PayPal callback carry a `_paypalInspector` field naming the callback (`createOrder`, `onApprove`…), the page and the component, so they can be found in `capture.json`. |
+| `manifest.json` | Extension and browser version, when it was recorded, the pages it covers, whether it is redacted, and notes on anything that is missing. |
+
+- **Checkouts that span pages are kept whole.** If the shop moves from the checkout page to a
+  confirmation page, what the inspector captured on each page is in the bundle, not just the last.
+- **One privacy setting for every file.** **Hide passwords, cookies and other private details** (on
+  by default) applies to the report, the events and the network log alike.
+- If you decline Chrome's request for access to the site, only the network log is recorded, and the
+  bundle says so.
+- Building the bundle reads the page's scripts to locate its PayPal code, which can take a few
+  seconds. Keep the popup open until it says the file was saved; the recording is kept until its
+  tab closes, so the bundle can be downloaded again.
+- With DevTools open, the **PayPal** panel's **Export** menu has **Download debug bundle (.zip)**
+  for the page it is showing. Its network log is what DevTools has seen since it was opened, which
+  has no response bodies; the manifest notes that.
+
+### The network log on its own
+
+**Record the network log only (.har)**, under the main button, records just the HAR file
+(`network-log-<site>-<date>-<time>.har`). It works on any http or https page and does not need
+access to the site or **Enable on this site**. After a bundle recording, **Download the network log
+only (.har)** saves the HAR from that same recording.
 
 - **What is recorded:** every request of the tab, of the frames inside it (PayPal's buttons and card
   fields) and of the windows it opens (PayPal's checkout window), with headers, timings, request
@@ -89,7 +119,7 @@ revealed with **Show raw** before they can be opened.
 
 Toolbar: **Show raw** (off by default) reveals tokens and personal data; **Capture bodies** (off by
 default) also records request and response bodies of calls made inside PayPal callbacks;
-**Export** copies or downloads a Markdown or JSON report of everything; **Clear** discards what was
+**Export** downloads a debug bundle, or copies or downloads a Markdown or JSON report of everything; **Clear** discards what was
 captured for the page.
 
 ### Checkout attempts

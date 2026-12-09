@@ -1,4 +1,4 @@
-import type { PanelPortMessage, PpiEvent, RuntimeMessage, StoredEvent, TabState } from "../shared/events";
+import type { CapturedPage, PanelPortMessage, PpiEvent, RuntimeMessage, StoredEvent, TabState } from "../shared/events";
 import { buildModel } from "../analysis/model";
 import { countIssues, runLint } from "../analysis/lint";
 import { originPattern, siteKey } from "../shared/site";
@@ -26,6 +26,13 @@ const ports = new Map<number, Set<chrome.runtime.Port>>();
 const badgeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const persistTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastIssues = new Map<number, TabState["issues"]>();
+/**
+ * What the inspector captured on each page of a tab's recording. A buffer only holds the current
+ * page, and a checkout often ends on another one (a "thank you" page), so pages are kept here as
+ * the tab leaves them, and the last one when the recording ends. Memory only, like the recording.
+ */
+const recordedPages = new Map<number, CapturedPage[]>();
+const MAX_RECORDED_PAGES = 30;
 
 // --------------------------------------------------------------------------------------------
 // Buffer persistence (the worker can be stopped at any time)
@@ -143,10 +150,11 @@ chrome.runtime.onStartup.addListener(() => void syncRegistrations());
 // The popup can close while Chrome's permission prompt is showing, so the enable is finished here.
 chrome.permissions.onAdded.addListener(async () => {
   const { pendingEnable } = await chrome.storage.session.get("pendingEnable");
-  const pending = pendingEnable as { site: string; tabId: number } | undefined;
+  const pending = pendingEnable as { site: string; tabId: number; record?: boolean } | undefined;
   if (pending && (await hasPermission(pending.site))) {
     await chrome.storage.session.remove("pendingEnable");
-    await enableSite(pending.site, pending.tabId);
+    if (pending.record) await startBundle(pending.site, pending.tabId).catch(() => undefined);
+    else await enableSite(pending.site, pending.tabId);
   } else {
     await syncRegistrations();
   }
@@ -202,7 +210,29 @@ function updateBadge(tabId: number): void {
   }
 }
 
-onRecordingChange(updateBadge);
+/** Keeps a page's capture if it belongs to the tab's recording (and not to an earlier page load). */
+function keepRecordedPage(tabId: number, buffer: TabBuffer | undefined): void {
+  const pages = recordedPages.get(tabId);
+  const since = harState(tabId).startedAt;
+  if (!pages || !buffer || since === undefined || pages.length >= MAX_RECORDED_PAGES) return;
+  const last = buffer.events[buffer.events.length - 1];
+  if (last && last.t >= since) pages.push({ url: buffer.url, events: buffer.events.slice() });
+}
+
+/**
+ * The debug bundle's recording: the inspector is switched on for the site first (when Chrome has
+ * granted access to it), so the one reload that starts the recording starts both.
+ */
+async function startBundle(site: string, tabId: number): Promise<void> {
+  if (await hasPermission(site)) await enableSite(site);
+  await startRecording(tabId, "bundle");
+}
+
+onRecordingChange((tabId) => {
+  if (isRecording(tabId)) recordedPages.set(tabId, []);
+  else keepRecordedPage(tabId, tabs.get(tabId));
+  updateBadge(tabId);
+});
 // Chrome clears a tab's badge when the tab navigates.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status && isRecording(tabId)) updateBadge(tabId);
@@ -225,6 +255,7 @@ function broadcast(tabId: number, message: PanelPortMessage): void {
 }
 
 function handlePageStart(tabId: number, url: string): void {
+  if (isRecording(tabId)) keepRecordedPage(tabId, tabs.get(tabId));
   tabs.set(tabId, { url, events: [] });
   lastIssues.delete(tabId);
   updateBadge(tabId);
@@ -319,10 +350,20 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     case "har-stop":
       stopRecording(message.tabId).then(sendResponse);
       return true;
+    case "bundle-start":
+      startBundle(message.origin, message.tabId).then(
+        () => sendResponse({ ok: true }),
+        (e) => sendResponse({ ok: false, error: String((e as Error)?.message ?? e) }),
+      );
+      return true;
+    case "bundle-pages":
+      sendResponse(recordedPages.get(message.tabId) ?? []);
+      return undefined;
     case "har-chunk":
-      sendResponse(harChunk(message.tabId, message.raw, message.index));
+      sendResponse(harChunk(message.tabId, message.raw, message.index, (recordedPages.get(message.tabId) ?? []).map((p) => p.events)));
       return undefined;
     case "har-discard":
+      recordedPages.delete(message.tabId);
       discardRecording(message.tabId);
       sendResponse(harState(message.tabId));
       return undefined;
@@ -456,6 +497,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabs.delete(tabId);
   ports.delete(tabId);
   lastIssues.delete(tabId);
+  recordedPages.delete(tabId);
   discardRecording(tabId);
   chrome.storage.session.remove(`tab:${tabId}`).catch(() => undefined);
 });

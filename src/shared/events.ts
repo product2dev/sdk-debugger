@@ -340,12 +340,20 @@ export type RuntimeMessage =
   /** Popup → service worker: the one-click network log (HAR) recording. */
   | { type: "har-state"; tabId: number }
   | { type: "har-start"; tabId: number }
+  /** Popup → service worker: switch the inspector on for the site (no reload) and start recording. */
+  | { type: "bundle-start"; tabId: number; origin: string }
+  /** Popup → service worker: what the inspector captured on each page of the recording. */
+  | { type: "bundle-pages"; tabId: number }
   | { type: "har-stop"; tabId: number }
   | { type: "har-chunk"; tabId: number; raw: boolean; index: number }
   | { type: "har-discard"; tabId: number };
 
+/** What a recording is for: the debug bundle (inspector capture and network log) or the network log alone. */
+export type RecordingKind = "bundle" | "har";
+
 export interface HarState {
   status: "idle" | "recording" | "ready";
+  kind?: RecordingKind;
   requests: number;
   startedAt?: number;
   /** How a finished recording ended: by the button, by dismissing Chrome's debugging bar, or with the tab. */
@@ -357,6 +365,14 @@ export interface HarChunk {
   chunk: string;
   done: boolean;
   filename: string;
+  /** Requests in the file that were linked to the PayPal callback that made them. */
+  linked: number;
+}
+
+/** What the inspector captured on one page. */
+export interface CapturedPage {
+  url: string;
+  events: StoredEvent[];
 }
 
 export interface TabState {

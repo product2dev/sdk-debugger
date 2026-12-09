@@ -25,15 +25,17 @@ test("records a page from the popup and downloads a redacted HAR file", async ()
 
   const popup = await h.context.newPage();
   await popup.goto(`chrome-extension://${h.extensionId}/popup.html?tabId=${tabId}`);
-  const button = popup.locator("#har-btn");
-  await expect(button).toBeEnabled();
-  await expect(button).toHaveText("Record & download network log");
+  const button = popup.locator("#record-btn");
+  const harOnly = popup.locator("#har-only");
+  await expect(harOnly).toBeEnabled();
+  await expect(harOnly).toHaveText("Record the network log only (.har)");
   await expect(popup.locator("#har-redact")).toBeChecked();
 
   // Recording reloads the page, without the inspector being enabled for the site.
   const reloaded = page.waitForEvent("load");
-  await button.click();
+  await harOnly.click();
   await reloaded;
+  await expect(harOnly).toBeHidden();
   await expect(button).toHaveText("Stop & download");
   await expect(page.locator("#status")).toContainText("buttons rendered");
   await expect(popup.locator("#har-note")).toContainText(/Recording… [1-9]\d* requests/);
@@ -91,11 +93,11 @@ test("the recording includes frames from other sites and windows the page opens"
   const tabId = await tabIdOf(h, page);
   const popup = await h.context.newPage();
   await popup.goto(`chrome-extension://${h.extensionId}/popup.html?tabId=${tabId}`);
-  const button = popup.locator("#har-btn");
-  await expect(button).toBeEnabled();
+  const button = popup.locator("#record-btn");
+  await expect(popup.locator("#har-only")).toBeEnabled();
 
   const reloaded = page.waitForEvent("load");
-  await button.click();
+  await popup.locator("#har-only").click();
   await reloaded;
   const otherOrigin = h.baseUrl.replace("localhost", "127.0.0.1");
   await expect(page.frameLocator("#checkout-frame").locator("#status")).toContainText("buttons rendered");
