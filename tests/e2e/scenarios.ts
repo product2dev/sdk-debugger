@@ -50,6 +50,13 @@ export const scenarios: Record<string, (page: Page) => Promise<void>> = {
     await page.locator("#paypal-button-container .mock-paypal-button").first().click();
     await expect(page.locator("#status")).toContainText("approved FIXTURE-ORDER");
   },
+  async "payment-switch"(page) {
+    await expect(page.locator("#status")).toContainText("card fields rendered");
+    await page.locator('input[value="paypal"]').check();
+    await expect(page.locator("#status")).toContainText("paypal button rendered");
+    await page.locator(".mock-paypal-button").click();
+    await expect(page.locator("#status")).toContainText("order captured: COMPLETED");
+  },
 };
 
 export const fixtureNames = Object.keys(scenarios);

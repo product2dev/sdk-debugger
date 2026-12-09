@@ -49,5 +49,10 @@
     "entry": null,
     "sourceMap": "none",
     "description": "The checkout is an iframe served from a different hostname."
+  },
+  "payment-switch": {
+    "entry": "app.js",
+    "sourceMap": "none",
+    "description": "Payment method list: card fields first, PayPal button after the SDK is loaded again"
   }
 }

@@ -393,6 +393,33 @@ test("duplicate SDK loads are flagged", async () => {
   await expect(panel.getByTestId("issue-pill")).toBeVisible();
 });
 
+test("a button rendered after switching payment method is captured, and not reported as missed", async () => {
+  const { page, tabId } = await openInspected(h, "payment-switch");
+  await scenarios["payment-switch"](page);
+  // The page is looked over for PayPal's button frames every three seconds.
+  await page.waitForTimeout(3500);
+  const panel = await openPanel(h, tabId);
+  const data = await waitForPanel(panel, (d) => byApi(d, "Buttons")[0]?.invocations.length >= 2);
+
+  // Card fields first; choosing PayPal loads the SDK again into the same namespace.
+  expect(data.model.loads).toHaveLength(2);
+  expect(data.model.components.map((c) => [c.api, c.namespace])).toEqual([
+    ["CardFields", "acmePaymentsPayPalSDK"],
+    ["Buttons", "acmePaymentsPayPalSDK"],
+  ]);
+  const [buttons] = byApi(data, "Buttons");
+  expect(buttons.methods.map((m) => [m.method, m.outcome])).toEqual([
+    ["isEligible", "returned"],
+    ["render", "resolved"],
+  ]);
+  expect(buttons.invocations.map((i) => i.name)).toEqual(["createOrder", "onApprove"]);
+  // One button is several iframes in one container: it is one button, and it was captured.
+  expect(await page.locator("#paypal-button-container .paypal-buttons iframe").count()).toBeGreaterThan(1);
+  expect(data.model.uncapturedButtons).toBe(0);
+  await panel.getByTestId("tabbtn-components").click();
+  await expect(panel.getByTestId("uncaptured-buttons")).toHaveCount(0);
+});
+
 test("SPA re-renders, hidden and missing containers", async () => {
   const { data } = await inspect("spa-rerender", (d) => byApi(d, "Buttons").length >= 5 && byApi(d, "Buttons").some((b) => b.invocations.length >= 2));
   const buttons = byApi(data, "Buttons");

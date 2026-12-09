@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Acme Store — payment method list (v5)</title>
+    <link rel="stylesheet" href="../fixture.css" />
+  </head>
+  <body>
+    <h1>Acme Store — payment method list (v5)</h1>
+    <p class="about">Test fixture for PayPal Integration Inspector. Sandbox only.</p>
+    <section class="cart">Total: <strong>$58.85</strong></section>
+    <form id="methods">
+      <label><input type="radio" name="method" value="card" checked /> Credit Cards</label>
+      <div id="card-form">
+        <div id="card-number"></div>
+        <div id="card-expiry"></div>
+        <div id="card-cvv"></div>
+      </div>
+      <label><input type="radio" name="method" value="paypal" /> PayPal</label>
+    </form>
+    <div id="submit-area">
+      <button id="place-order" type="button">Place order</button>
+      <div id="paypal-button-container"></div>
+    </div>
+    <pre id="status" aria-live="polite"></pre>
+    <script src="app.min.js"></script>
+  </body>
+</html>
