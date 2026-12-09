@@ -1,5 +1,6 @@
 import { globalRef } from "../../shared/site";
 import type { ComponentModel, Model } from "../../analysis/model";
+import type { Summary } from "../types";
 import { allNetwork, renders, sdkLoader } from "../../analysis/model";
 import { getPath } from "../../shared/serialize";
 import { SANDBOX_CLIENT_IDS } from "./sdk-url";
@@ -41,8 +42,9 @@ function orderIds(components: ComponentModel[]): string[] {
   return [...ids];
 }
 
-function describeOrderFlow(buttons: ComponentModel[]): string[] {
+function describeOrderFlow(buttons: ComponentModel[]): { points: string[]; next: string[] } {
   const out: string[] = [];
+  const next: string[] = [];
   const all = buttons.flatMap((c) => c.invocations.map((inv) => ({ c, inv })));
   const create = all.filter((x) => /^(createOrder|createSubscription|createVaultSetupToken|start\(\) order promise)$/.test(x.inv.name));
   const approve = all.filter((x) => x.inv.name === "onApprove");
@@ -59,7 +61,7 @@ function describeOrderFlow(buttons: ComponentModel[]): string[] {
     );
     if (endpoints.length) out.push(`The order is created on the merchant's server (${joinList(endpoints)}).`);
     else if (buttons.some((c) => c.callbacks.some((cb) => cb.name === "createOrder"))) {
-      out.push("createOrder has not run yet, so how the order is created is not known — click the button to capture it.");
+      next.push("createOrder has not run yet, so how the order is created is not known. Click the PayPal button on the page to capture it.");
     }
   }
   if (approve.some((x) => x.inv.actionCalls.some((a) => /^order\.(capture|authorize)$/.test(a.path))) || sourceHas("onApprove", /\.order\s*\.\s*(capture|authorize)\s*\(/)) {
@@ -68,13 +70,17 @@ function describeOrderFlow(buttons: ComponentModel[]): string[] {
     const endpoints = unique(approve.flatMap((x) => x.inv.network.map((n) => `${n.method} ${endpointPath(n.url, ids)}`)));
     if (endpoints.length) out.push(`After approval the page calls the merchant's server (${joinList(endpoints)}).`);
   }
-  return out;
+  return { points: out, next };
 }
 
-/** One-paragraph plain-English description of the integration. */
-export function summarizePayPal(model: Model): string {
-  if (!model.detected) return "No PayPal SDK has been detected on this page yet.";
+/**
+ * Plain-English description of the integration: one headline sentence about the SDK, one point per
+ * fact, and what the user should do to capture what has not run yet.
+ */
+export function describePayPal(model: Model): Summary {
+  if (!model.detected) return { headline: "No PayPal SDK has been detected on this page yet.", points: [], next: [] };
   const parts: string[] = [];
+  const next: string[] = [];
 
   const loads = model.loads;
   const v5 = loads.filter((l) => l.parsed.generation === "v5");
@@ -103,11 +109,12 @@ export function summarizePayPal(model: Model): string {
     bits.push(`intent ${p.intent ?? "capture (default)"}`);
     if (p.vault === "true") bits.push("vault on");
     if (p.commit === "false") bits.push('commit=false ("Continue" flow)');
-    if (p["enable-funding"]) bits.push(`${p["enable-funding"]} enabled`);
-    if (p["disable-funding"]) bits.push(`${p["disable-funding"]} disabled`);
+    const funding = (value: string) => joinList(value.split(",").map((v) => v.trim()).filter(Boolean));
+    if (p["enable-funding"]) bits.push(`${funding(p["enable-funding"])} enabled`);
+    if (p["disable-funding"]) bits.push(`${funding(p["disable-funding"])} disabled`);
     const clientId = p["client-id"];
     parts.push(
-      `It is configured with ${joinList(bits)}${clientId && SANDBOX_CLIENT_IDS.has(clientId.toLowerCase()) ? `, using PayPal's shared "${clientId}" sandbox client` : ""}.`,
+      `It is configured with ${bits.some((b) => b.includes(",")) ? bits.join("; ") : joinList(bits)}${clientId && SANDBOX_CLIENT_IDS.has(clientId.toLowerCase()) ? `, using PayPal's shared "${clientId}" sandbox client` : ""}.`,
     );
     const ns = v5[0].parsed.namespace;
     if (ns !== "paypal") parts.push(`The SDK is exposed as ${globalRef(ns)} instead of window.paypal.`);
@@ -150,11 +157,13 @@ export function summarizePayPal(model: Model): string {
     if (containers.length) parts.push(`Rendered into ${joinList(containers.slice(0, 4))}.`);
 
     const checkout = top.filter((c) => /^(Buttons|CardFields|HostedFields)$/.test(c.api) || /Session$/.test(c.api));
-    parts.push(...describeOrderFlow(checkout));
+    const flow = describeOrderFlow(checkout);
+    parts.push(...flow.points);
+    next.push(...flow.next);
 
     const calls = top.flatMap(allNetwork);
-    if (calls.length === 0 && checkout.length && !top.some((c) => c.invocations.length)) {
-      parts.push("No callback has run yet; interact with the checkout to see the order flow.");
+    if (next.length === 0 && calls.length === 0 && checkout.length && !top.some((c) => c.invocations.length)) {
+      next.push("No callback has run yet. Interact with the checkout on the page to see the order flow.");
     }
   }
 
@@ -163,5 +172,11 @@ export function summarizePayPal(model: Model): string {
     model.domElements.some((d) => d.kind === "message-attr" || d.tag === "paypal-message");
   if (messaging) parts.push("Pay Later messaging is present.");
 
-  return parts.join(" ");
+  return { headline: parts[0], points: parts.slice(1), next };
+}
+
+/** The same description as one paragraph, for exports. */
+export function summarizePayPal(model: Model): string {
+  const { headline, points, next } = describePayPal(model);
+  return [headline, ...points, ...next].join(" ");
 }

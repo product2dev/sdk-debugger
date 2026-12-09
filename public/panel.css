@@ -98,7 +98,12 @@ h5 { font-size: 11px; margin: 10px 0 4px; color: var(--muted); text-transform: u
 
 .empty-state { max-width: 520px; margin: 48px auto; padding: 0 16px; text-align: center; }
 .empty { color: var(--muted); padding: 16px 0; }
-.lede { font-size: 13px; line-height: 1.6; margin: 0 0 14px; max-width: 78ch; }
+.summary { margin: 0 0 14px; max-width: 78ch; }
+.lede { font-size: 14px; font-weight: 600; line-height: 1.5; margin: 0 0 8px; }
+.summary-points { margin: 0; padding-left: 18px; line-height: 1.6; }
+.summary-points li { margin: 2px 0; }
+.next-step { margin: 10px 0 0; padding: 6px 10px; border-left: 3px solid var(--info); background: var(--info-bg); border-radius: 0 4px 4px 0; line-height: 1.5; }
+.next-step strong { color: var(--info); margin-right: 4px; }
 .hint { color: var(--muted); margin: 6px 0; }
 
 .issue-strip { display: flex; gap: 8px; margin-bottom: 16px; }

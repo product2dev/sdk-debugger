@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildModel, isProductionHost, looksLikeForwarder, renders, sdkLoader } from "../../src/analysis/model";
 import { buildJsonReport, buildMarkdownReport, toPlain } from "../../src/analysis/report";
-import { summarizePayPal } from "../../src/detectors/paypal/summary";
+import { describePayPal, summarizePayPal } from "../../src/detectors/paypal/summary";
 import { redactEvents } from "../../src/shared/redact";
 import { runLint } from "../../src/analysis/lint";
 import { Log, SDK, fn, healthyLog, visibleTarget } from "./helpers";
@@ -247,6 +247,21 @@ describe("summary", () => {
     expect(text).toContain("createInstance() with a client ID and the paypal-payments component");
     expect(text).toContain("PayPal one-time payment session");
     expect(text).toContain("presentationMode auto");
+  });
+
+  it("splits the description into a headline, points and next steps", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=test&disable-funding=card,credit,venmo`, {}, { insertedBy: "dynamic" });
+    log.component("Buttons", { createOrder: fn("()=>1") });
+    const summary = describePayPal(log.model());
+    expect(summary.headline).toMatch(/^This page uses the PayPal JavaScript SDK v5.*\.$/);
+    expect(summary.points).toContain("It creates Buttons.");
+    expect(summary.points.join(" ")).toContain("card, credit and venmo disabled");
+    // One prompt for what has not run yet, kept apart from the facts.
+    expect(summary.next).toEqual([
+      "createOrder has not run yet, so how the order is created is not known. Click the PayPal button on the page to capture it.",
+    ]);
+    expect(summarizePayPal(log.model())).toBe([summary.headline, ...summary.points, ...summary.next].join(" "));
   });
 
   it("says so when nothing is detected or nothing has run", () => {

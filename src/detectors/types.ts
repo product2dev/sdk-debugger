@@ -200,5 +200,17 @@ export interface Detector {
     context: RegExp;
   };
   rules: Rule[];
+  /** The integration described in one paragraph. */
   summarize(model: Model): string;
+  /** The same description in parts, for display. */
+  describe(model: Model): Summary;
+}
+
+export interface Summary {
+  /** One sentence naming the SDK and how it is loaded. */
+  headline: string;
+  /** One sentence per fact about the integration. */
+  points: string[];
+  /** What to do on the page to capture what has not run yet. */
+  next: string[];
 }

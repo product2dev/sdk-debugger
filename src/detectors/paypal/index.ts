@@ -2,7 +2,7 @@ import type { Detector } from "../types";
 import { SDK_SCRIPT_PATTERNS } from "./sdk-url";
 import { paypalStaticNames, paypalStaticPatterns } from "./static-patterns";
 import { paypalRules } from "./rules";
-import { summarizePayPal } from "./summary";
+import { describePayPal, summarizePayPal } from "./summary";
 
 /** Analysis-side half of the PayPal detector. The page-side half is `hooks.ts`. */
 export const paypalDetector: Detector = {
@@ -17,4 +17,5 @@ export const paypalDetector: Detector = {
   staticNames: paypalStaticNames,
   rules: paypalRules,
   summarize: summarizePayPal,
+  describe: describePayPal,
 };

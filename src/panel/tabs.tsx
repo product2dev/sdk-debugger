@@ -69,10 +69,27 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
   const sdkComponents = Array.from(new Set(model.loads.flatMap((l) => l.parsed.components)));
   const funding = fundingSummary(model);
   const wrapper = model.loads.find((l) => l.parsed.wrapper)?.parsed.wrapper;
+  const summary = detector?.describe(model);
 
   return (
     <div class="tab-body" data-testid="tab-summary">
-      <p class="lede" data-testid="summary-text">{detector?.summarize(model)}</p>
+      {summary && (
+        <div class="summary" data-testid="summary-text">
+          <p class="lede">{summary.headline}</p>
+          {summary.points.length > 0 && (
+            <ul class="summary-points">
+              {summary.points.map((point) => (
+                <li>{point}</li>
+              ))}
+            </ul>
+          )}
+          {summary.next.map((step) => (
+            <p class="next-step" data-testid="summary-next">
+              <strong>Next step</strong> {step}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div class="issue-strip">
         {(["error", "warning", "info"] as Severity[]).map((s) => (
