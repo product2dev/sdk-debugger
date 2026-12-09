@@ -176,7 +176,7 @@ test("the panel follows the tab across navigations", async () => {
   expect(data.model.loads[0].parsed.namespace).toBe("acme-pay");
   expect(data.model.components[0].namespace).toBe("acme-pay");
   expect(data.staticResult!.findings[0].scriptUrl).toContain("/v5-namespace/app.min.js");
-  await expect(panel.getByTestId("summary-text")).toContainText('window["acme-pay"]');
+  await expect(panel.getByTestId("tab-summary")).toContainText('window["acme-pay"]');
 
   // A page on the enabled site with no PayPal on it.
   await page.goto(`${h.baseUrl}/`);

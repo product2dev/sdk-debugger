@@ -7,6 +7,7 @@ import type {
   StoredEvent,
   TargetInfo,
 } from "../shared/events";
+import type { FrameworkInfo } from "../shared/frameworks";
 import { isMarker, isPlainSerialized } from "../shared/serialize";
 import { globalRef, siteKey } from "../shared/site";
 import { parseSdkUrl, type ParsedSdkUrl } from "../detectors/paypal/sdk-url";
@@ -231,6 +232,8 @@ export interface Model {
   /** PayPal button frames present in inspected documents that no captured Buttons component accounts for. */
   uncapturedButtons: number;
   loaders: { library: "braintree-web"; version?: string; paypalCheckout: boolean; source: string }[];
+  /** Front-end frameworks the top page is built with, as far as the page shows. */
+  frameworks: FrameworkInfo[];
   env: "sandbox" | "production" | "unknown";
   envReason: string;
   generations: Generation[];
@@ -315,6 +318,7 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     domElements: [],
     envEvidence: [],
     loaders: [],
+    frameworks: [],
     embeddedFrames: [],
     uncapturedButtons: 0,
     checkoutWindows: [],
@@ -676,6 +680,14 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
           existing.paypalCheckout ||= e.paypalCheckout;
           existing.version ??= e.version;
         } else model.loaders.push({ library: e.library, version: e.version, paypalCheckout: e.paypalCheckout, source: e.source });
+        break;
+      }
+      case "framework-evidence": {
+        // A framework inside an embedded frame says nothing about the merchant's page.
+        if (!e.isTop) break;
+        const existing = model.frameworks.find((f) => f.id === e.framework.id);
+        if (existing) existing.version ??= e.framework.version;
+        else model.frameworks.push({ ...e.framework });
         break;
       }
       case "note": {

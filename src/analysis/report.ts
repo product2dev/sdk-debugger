@@ -86,7 +86,13 @@ export function buildMarkdownReport(input: ReportInput): string {
   add(`- **Issues:** ${counts.error} error, ${counts.warning} warning, ${counts.info} info`);
   add(`- **Redaction:** ${redacted ? "on — tokens and personal data are masked" : "OFF — this report contains raw values"}`, "");
 
-  add(`## Summary`, "", detector ? detector.summarize(model) : "", "");
+  add(`## Summary`, "");
+  if (detector) {
+    const summary = detector.describe(model);
+    add(summary.headline, "");
+    if (summary.facts.length) add(...summary.facts.map((f) => `- **${f.label}:** ${f.values.join(", ")}${f.note ? ` (${f.note})` : ""}`), "");
+    if (summary.next.length) add(...summary.next.map((step) => `**Next step:** ${step}`), "");
+  }
 
   add(`## Issues`, "");
   if (issues.length === 0) add("No issues found.", "");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildModel, isProductionHost, looksLikeForwarder, renders, sdkLoader } from "../../src/analysis/model";
 import { buildJsonReport, buildMarkdownReport, toPlain } from "../../src/analysis/report";
-import { summarizePayPal } from "../../src/detectors/paypal/summary";
+import { describePayPal, summarizePayPal } from "../../src/detectors/paypal/summary";
 import { redactEvents } from "../../src/shared/redact";
 import { runLint } from "../../src/analysis/lint";
 import { Log, SDK, fn, healthyLog, visibleTarget } from "./helpers";
@@ -215,11 +215,11 @@ describe("summary", () => {
     expect(text).toContain("PayPal JavaScript SDK v5");
     expect(text).toContain("sandbox environment");
     expect(text).toContain("currency USD");
-    expect(text).toContain("venmo enabled");
-    expect(text).toContain("It creates Buttons and Messages.");
-    expect(text).toContain("The order is created on the merchant's server (POST /api/orders).");
-    expect(text).toContain("POST /api/orders/{orderID}/capture");
-    expect(text).toContain("Pay Later messaging is present.");
+    expect(text).toContain("Framework: Vanilla JavaScript.");
+    expect(text).toContain("Integration: Direct SDK calls.");
+    expect(text).toContain("Order creation: On the merchant's server (POST /api/orders).");
+    expect(text).toContain("After approval: Calls the merchant's server (POST /api/orders/{orderID}/capture).");
+    expect(text).toContain("Pay Later messaging: Present.");
   });
 
   it("describes client-side orders, wrappers and custom namespaces", () => {
@@ -229,9 +229,8 @@ describe("summary", () => {
     log.callback(c, "createOrder", { actions: [{ path: "order.create", args: [{}] }] });
     const text = summarizePayPal(log.model());
     expect(text).toContain("loaded through the react-paypal-js library");
-    expect(text).toContain("window.acmePay instead of window.paypal");
-    expect(text).toContain("Standalone buttons are rendered for paylater.");
-    expect(text).toContain("created in the browser with actions.order.create()");
+    expect(text).toContain("Integration: PayPal's react-paypal-js library.");
+    expect(text).toContain("Order creation: In the browser, with actions.order.create().");
   });
 
   it("describes a v6 integration", () => {
@@ -244,16 +243,53 @@ describe("summary", () => {
     const text = summarizePayPal(log.model());
     expect(text).toContain("PayPal Web SDK v6");
     expect(text).toContain("production environment");
-    expect(text).toContain("createInstance() with a client ID and the paypal-payments component");
-    expect(text).toContain("PayPal one-time payment session");
-    expect(text).toContain("presentationMode auto");
+    expect(text).toContain("createInstance(): With a client ID and the paypal-payments component.");
+    expect(text).toContain("Presentation mode: auto.");
+  });
+
+  it("splits the description into a headline, table facts and next steps", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=test&disable-funding=card,credit,venmo`, {}, { insertedBy: "dynamic" });
+    log.component("Buttons", { createOrder: fn("()=>1") });
+    const summary = describePayPal(log.model());
+    expect(summary.headline).toMatch(/^This page uses the PayPal JavaScript SDK v5.*\.$/);
+    const fact = (id: string) => summary.facts.find((f) => f.id === id);
+    expect(fact("framework")?.values).toEqual(["Vanilla JavaScript"]);
+    expect(fact("integration")?.values).toEqual(["Direct SDK calls"]);
+    expect(fact("configuration")?.values).toEqual(["currency USD (default) · intent capture (default)"]);
+    expect(fact("order-creation")).toMatchObject({ values: ["Not known yet"], note: "createOrder has not run" });
+    // One prompt for what has not run yet, kept apart from the facts.
+    expect(summary.next).toEqual([
+      "createOrder has not run yet, so how the order is created is not known. Start a checkout on the page to capture it.",
+    ]);
+  });
+
+  it("names the library the merchant integrates through", () => {
+    const integration = (attrs: Record<string, string>) => {
+      const log = new Log();
+      log.script(`${SDK}?client-id=test`, attrs, { insertedBy: "dynamic" });
+      return describePayPal(log.model()).facts.find((f) => f.id === "integration")?.values[0];
+    };
+    expect(integration({})).toBe("Direct SDK calls");
+    expect(integration({ "data-react-paypal-script-id": "react-paypal-js-1" })).toBe("PayPal's react-paypal-js library");
+  });
+
+  it("names the framework the page is built with", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=test`);
+    log.raw({ type: "framework-evidence", framework: { id: "next", name: "Next.js", base: "react", source: "window.__NEXT_DATA__" } } as any);
+    log.raw({ type: "framework-evidence", framework: { id: "react", name: "React", version: "18.3.1", source: "a React root in the page" } } as any);
+    const fact = describePayPal(log.model()).facts.find((f) => f.id === "framework");
+    expect(fact).toMatchObject({ values: ["Next.js (React 18.3.1)"], note: "found window.__NEXT_DATA__" });
   });
 
   it("says so when nothing is detected or nothing has run", () => {
     expect(summarizePayPal(buildModel([], "https://x.example/"))).toMatch(/No PayPal SDK/);
     const log = new Log();
     log.script(`${SDK}?client-id=test`);
-    expect(summarizePayPal(log.model())).toContain("No PayPal component has been created yet.");
+    const summary = describePayPal(log.model());
+    expect(summary.facts.map((f) => f.id)).toEqual(["integration", "framework", "configuration"]);
+    expect(summary.next).toEqual([]);
   });
 });
 

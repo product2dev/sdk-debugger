@@ -112,8 +112,10 @@ test("v5 Buttons with server-side create and capture", async () => {
   expect(rules(data, "warning")).toEqual([]);
 
   // Panel UI
-  await expect(panel.getByTestId("summary-text")).toContainText("The order is created on the merchant's server (POST /api/orders)");
-  await expect(panel.getByTestId("summary-text")).toContainText("POST /api/orders/{orderID}/capture");
+  await expect(panel.getByTestId("fact-framework")).toContainText("Vanilla JavaScript");
+  await expect(panel.getByTestId("fact-integration")).toContainText("Direct SDK calls");
+  await expect(panel.getByTestId("fact-order-creation")).toContainText("On the merchant's server (POST /api/orders)");
+  await expect(panel.getByTestId("fact-after-approval")).toContainText("POST /api/orders/{orderID}/capture");
   await panel.getByTestId("tabbtn-components").click();
   await expect(panel.getByTestId("component-card")).toHaveCount(1);
   await expect(panel.getByTestId("call-site")).toContainText("/v5-server/app.min.js:1:");
@@ -187,7 +189,7 @@ test("v5 with client-side order creation is flagged", async () => {
   await expect(panel.locator('[data-testid="issue"][data-rule="currency-intent-mismatch"]')).toHaveAttribute("data-severity", "error");
   await expect(panel.getByTestId("summary-text")).toHaveCount(0);
   await panel.getByTestId("tabbtn-summary").click();
-  await expect(panel.getByTestId("summary-text")).toContainText("created in the browser with actions.order.create()");
+  await expect(panel.getByTestId("fact-order-creation")).toContainText("In the browser, with actions.order.create()");
 });
 
 test("v5 CardFields and Messages", async () => {
@@ -304,6 +306,8 @@ test("react-paypal-js", async () => {
   expect(data.staticResult!.links[buttons.uid].original!.source).toContain("node_modules/@paypal/react-paypal-js");
 
   await expect(panel.getByTestId("summary-text")).toContainText("loaded through the react-paypal-js library");
+  await expect(panel.getByTestId("fact-integration")).toContainText("PayPal's react-paypal-js library");
+  await expect(panel.getByTestId("fact-framework")).toContainText("React");
   await panel.getByTestId("tabbtn-components").click();
   await expect(panel.getByTestId("proxy-hint").first()).toContainText("forwarding function");
   await panel.getByTestId("proxy-source-link").first().click();
@@ -359,8 +363,8 @@ test("v6 createInstance and one-time payment session", async () => {
   expect(await page.evaluate(() => (window as any).__mockPayPalSDK.warnings)).toEqual([]);
 
   await expect(panel.getByTestId("summary-text")).toContainText("PayPal Web SDK v6");
-  await expect(panel.getByTestId("summary-text")).toContainText("createInstance() with a client token and the paypal-payments component");
-  await expect(panel.getByTestId("summary-text")).toContainText("The order is created on the merchant's server (POST /api/orders)");
+  await expect(panel.getByTestId("fact-instance")).toContainText("With a client token and the paypal-payments component");
+  await expect(panel.getByTestId("fact-order-creation")).toContainText("On the merchant's server (POST /api/orders)");
 });
 
 test("duplicate SDK loads are flagged", async () => {

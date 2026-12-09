@@ -1,8 +1,8 @@
-import { globalRef } from "../../shared/site";
 import type { ComponentModel, Model } from "../../analysis/model";
+import type { Summary, SummaryFact } from "../types";
 import { allNetwork, renders, sdkLoader } from "../../analysis/model";
+import { describeFrameworks } from "../../shared/frameworks";
 import { getPath } from "../../shared/serialize";
-import { SANDBOX_CLIENT_IDS } from "./sdk-url";
 
 function unique<T>(values: T[]): T[] {
   return Array.from(new Set(values));
@@ -41,8 +41,9 @@ function orderIds(components: ComponentModel[]): string[] {
   return [...ids];
 }
 
-function describeOrderFlow(buttons: ComponentModel[]): string[] {
-  const out: string[] = [];
+function describeOrderFlow(buttons: ComponentModel[]): { facts: SummaryFact[]; next: string[] } {
+  const facts: SummaryFact[] = [];
+  const next: string[] = [];
   const all = buttons.flatMap((c) => c.invocations.map((inv) => ({ c, inv })));
   const create = all.filter((x) => /^(createOrder|createSubscription|createVaultSetupToken|start\(\) order promise)$/.test(x.inv.name));
   const approve = all.filter((x) => x.inv.name === "onApprove");
@@ -52,29 +53,75 @@ function describeOrderFlow(buttons: ComponentModel[]): string[] {
   const adopted = buttons.flatMap((c) => c.network.filter((n) => /order promise/.test(n.callback ?? "")));
 
   if (create.some((x) => x.inv.actionCalls.some((a) => a.path === "order.create")) || sourceHas("createOrder", /\.order\s*\.\s*create\s*\(/)) {
-    out.push("The order is created in the browser with actions.order.create().");
+    facts.push({ id: "order-creation", label: "Order creation", values: ["In the browser, with actions.order.create()"] });
   } else {
     const endpoints = unique(
       [...create.flatMap((x) => x.inv.network), ...adopted].map((n) => `${n.method} ${endpointPath(n.url, ids)}`),
     );
-    if (endpoints.length) out.push(`The order is created on the merchant's server (${joinList(endpoints)}).`);
+    if (endpoints.length) facts.push({ id: "order-creation", label: "Order creation", values: [`On the merchant's server (${joinList(endpoints)})`] });
     else if (buttons.some((c) => c.callbacks.some((cb) => cb.name === "createOrder"))) {
-      out.push("createOrder has not run yet, so how the order is created is not known — click the button to capture it.");
+      facts.push({ id: "order-creation", label: "Order creation", values: ["Not known yet"], note: "createOrder has not run" });
+      next.push("createOrder has not run yet, so how the order is created is not known. Start a checkout on the page to capture it.");
     }
   }
   if (approve.some((x) => x.inv.actionCalls.some((a) => /^order\.(capture|authorize)$/.test(a.path))) || sourceHas("onApprove", /\.order\s*\.\s*(capture|authorize)\s*\(/)) {
-    out.push("The payment is captured in the browser with actions.order.capture().");
+    facts.push({ id: "after-approval", label: "After approval", values: ["Captured in the browser, with actions.order.capture()"] });
   } else {
     const endpoints = unique(approve.flatMap((x) => x.inv.network.map((n) => `${n.method} ${endpointPath(n.url, ids)}`)));
-    if (endpoints.length) out.push(`After approval the page calls the merchant's server (${joinList(endpoints)}).`);
+    if (endpoints.length) facts.push({ id: "after-approval", label: "After approval", values: [`Calls the merchant's server (${joinList(endpoints)})`] });
   }
-  return out;
+  return { facts, next };
 }
 
-/** One-paragraph plain-English description of the integration. */
-export function summarizePayPal(model: Model): string {
-  if (!model.detected) return "No PayPal SDK has been detected on this page yet.";
-  const parts: string[] = [];
+/** Whether the merchant calls the SDK directly or through one of PayPal's (or Braintree's) libraries. */
+function integrationFact(model: Model): SummaryFact | undefined {
+  if (model.loads.length === 0) return undefined;
+  const loaders = model.loads.map((l) => sdkLoader(model, l));
+  const by = (library: string) => loaders.find((l) => l.library === library);
+  // Why is on the "Loaded by" row; only the "direct" verdict needs its own reason.
+  if (by("react-paypal-js")) return { id: "integration", label: "Integration", values: ["PayPal's react-paypal-js library"] };
+  const braintree = by("braintree-web");
+  if (braintree) {
+    return {
+      id: "integration",
+      label: "Integration",
+      values: [`${braintree.confidence === "likely" ? "Probably the " : "The "}Braintree Web SDK`],
+      note: braintree.confidence === "likely" ? "Braintree's PayPal Checkout component is on the page" : "the script is tagged by Braintree's loader",
+    };
+  }
+  if (by("paypal-js")) return { id: "integration", label: "Integration", values: ["PayPal's paypal-js loader"] };
+  return {
+    id: "integration",
+    label: "Integration",
+    values: ["Direct SDK calls"],
+    note: "the SDK script carries no react-paypal-js or paypal-js attributes",
+  };
+}
+
+/** What the merchant's page is built with: a framework, or none that shows. */
+function frameworkFact(model: Model): SummaryFact {
+  if (model.frameworks.length === 0) {
+    return {
+      id: "framework",
+      label: "Framework",
+      values: ["Vanilla JavaScript"],
+      note: "no React, Next.js, Vue, Angular, Svelte or similar framework found on the page",
+    };
+  }
+  // The most specific framework explains the verdict: Next.js rather than the React under it.
+  const bases = new Set(model.frameworks.map((f) => f.base).filter(Boolean));
+  const lead = model.frameworks.find((f) => !bases.has(f.id)) ?? model.frameworks[0];
+  return { id: "framework", label: "Framework", values: [describeFrameworks(model.frameworks)], note: `found ${lead.source}` };
+}
+
+/**
+ * Plain-English description of the integration: one headline sentence about the SDK, labelled
+ * facts for the summary table, and what the user should do to capture what has not run yet.
+ */
+export function describePayPal(model: Model): Summary {
+  if (!model.detected) return { headline: "No PayPal SDK has been detected on this page yet.", facts: [], next: [] };
+  const facts: SummaryFact[] = [];
+  const next: string[] = [];
 
   const loads = model.loads;
   const v5 = loads.filter((l) => l.parsed.generation === "v5");
@@ -85,16 +132,18 @@ export function summarizePayPal(model: Model): string {
   const sdkNames: string[] = [];
   if (v5.length || model.generations.includes("v5")) sdkNames.push("the PayPal JavaScript SDK v5");
   if (v6.length || model.generations.includes("v6")) sdkNames.push("the PayPal Web SDK v6");
-  let first = `This page uses ${joinList(sdkNames) || "a PayPal SDK"}`;
-  if (versions.length) first += ` (version ${versions.join(", ")})`;
+  let headline = `This page uses ${joinList(sdkNames) || "a PayPal SDK"}`;
+  if (versions.length) headline += ` (version ${versions.join(", ")})`;
   const braintree = loads.map((l) => sdkLoader(model, l)).find((l) => l.library === "braintree-web");
-  if (braintree) first += braintree.confidence === "certain" ? ", loaded by the Braintree Web SDK" : ", probably loaded by the Braintree Web SDK";
-  else if (wrapper) first += `, loaded through the ${wrapper} library`;
-  else if (loads.length && loads.every((l) => l.insertedBy === "dynamic")) first += ", inserted by script rather than written in the HTML";
-  if (model.env !== "unknown") first += `, in the ${model.env} environment`;
-  parts.push(first + ".");
+  if (braintree) headline += braintree.confidence === "certain" ? ", loaded by the Braintree Web SDK" : ", probably loaded by the Braintree Web SDK";
+  else if (wrapper) headline += `, loaded through the ${wrapper} library`;
+  else if (loads.length && loads.every((l) => l.insertedBy === "dynamic")) headline += ", inserted by script rather than written in the HTML";
+  if (model.env !== "unknown") headline += `, in the ${model.env} environment`;
+  headline += ".";
 
-  if (loads.length > 1) parts.push(`The SDK script is loaded ${loads.length} times.`);
+  const integration = integrationFact(model);
+  if (integration) facts.push(integration);
+  facts.push(frameworkFact(model));
 
   if (v5.length) {
     const p = v5[0].parsed.params;
@@ -103,65 +152,52 @@ export function summarizePayPal(model: Model): string {
     bits.push(`intent ${p.intent ?? "capture (default)"}`);
     if (p.vault === "true") bits.push("vault on");
     if (p.commit === "false") bits.push('commit=false ("Continue" flow)');
-    if (p["enable-funding"]) bits.push(`${p["enable-funding"]} enabled`);
-    if (p["disable-funding"]) bits.push(`${p["disable-funding"]} disabled`);
-    const clientId = p["client-id"];
-    parts.push(
-      `It is configured with ${joinList(bits)}${clientId && SANDBOX_CLIENT_IDS.has(clientId.toLowerCase()) ? `, using PayPal's shared "${clientId}" sandbox client` : ""}.`,
-    );
-    const ns = v5[0].parsed.namespace;
-    if (ns !== "paypal") parts.push(`The SDK is exposed as ${globalRef(ns)} instead of window.paypal.`);
+    facts.push({ id: "configuration", label: "Configuration", values: [bits.join(" · ")] });
   }
 
   const top = model.components.filter((c) => c.api !== "createInstance");
-  if (top.length === 0) {
-    parts.push("No PayPal component has been created yet.");
-  } else {
-    const counts = new Map<string, number>();
-    for (const c of top) counts.set(c.api, (counts.get(c.api) ?? 0) + 1);
-    const names = [...counts].map(([api, n]) => {
-      // v6 factories read better as what they make: "a PayPal one-time payment session".
-      const session = /^create(.+?)(PaymentSession|Session)$/.exec(api);
-      const label = session
-        ? `${session[1].replace(/([a-z])([A-Z])/g, "$1 $2").replace(/Pay Pal/g, "PayPal").replace(/One Time/, "one-time")} payment session`
-        : api;
-      return n > 1 ? `${label} (×${n})` : label;
+  const instance = model.components.find((c) => c.api === "createInstance");
+  if (instance) {
+    const v6Components = getPath(instance.config, ["components"]);
+    const auth = getPath(instance.config, ["clientToken"]) !== undefined ? "a client token" : "a client ID";
+    facts.push({
+      id: "instance",
+      label: "createInstance()",
+      values: [
+        `With ${auth}${Array.isArray(v6Components) ? ` and the ${joinList(v6Components.filter((x): x is string => typeof x === "string"))} component${v6Components.length === 1 ? "" : "s"}` : ""}`,
+      ],
     });
-    const instance = model.components.find((c) => c.api === "createInstance");
-    const v6Components = instance ? getPath(instance.config, ["components"]) : undefined;
-    if (instance) {
-      const auth = getPath(instance.config, ["clientToken"]) !== undefined ? "a client token" : "a client ID";
-      parts.push(
-        `It calls createInstance() with ${auth}${Array.isArray(v6Components) ? ` and the ${joinList(v6Components.filter((x): x is string => typeof x === "string"))} component${v6Components.length === 1 ? "" : "s"}` : ""}.`,
-      );
-    }
-    parts.push(`It creates ${joinList(names)}.`);
+  }
+  if (top.length) {
     const modes = unique(
       top.flatMap((c) => c.methods.filter((m) => m.method === "start").map((m) => getPath(m.args[0], ["presentationMode"]))).filter((v): v is string => typeof v === "string"),
     );
-    if (modes.length) parts.push(`Sessions are started with presentationMode ${joinList(modes)}.`);
-
-    const standalone = unique(
-      top.map((c) => getPath(c.config, ["fundingSource"])).filter((v): v is string => typeof v === "string"),
-    );
-    if (standalone.length) parts.push(`Standalone buttons are rendered for ${joinList(standalone)}.`);
+    if (modes.length) facts.push({ id: "presentation-mode", label: "Presentation mode", values: [joinList(modes)] });
 
     const containers = unique(top.flatMap((c) => renders(c).map((r) => r.target?.selector).filter(Boolean) as string[]));
-    if (containers.length) parts.push(`Rendered into ${joinList(containers.slice(0, 4))}.`);
+    if (containers.length) facts.push({ id: "rendered-into", label: "Rendered into", values: containers, code: true });
 
     const checkout = top.filter((c) => /^(Buttons|CardFields|HostedFields)$/.test(c.api) || /Session$/.test(c.api));
-    parts.push(...describeOrderFlow(checkout));
+    const flow = describeOrderFlow(checkout);
+    facts.push(...flow.facts);
+    next.push(...flow.next);
 
     const calls = top.flatMap(allNetwork);
-    if (calls.length === 0 && checkout.length && !top.some((c) => c.invocations.length)) {
-      parts.push("No callback has run yet; interact with the checkout to see the order flow.");
+    if (next.length === 0 && calls.length === 0 && checkout.length && !top.some((c) => c.invocations.length)) {
+      next.push("No callback has run yet. Start a checkout on the page to see the order flow.");
     }
   }
 
   const messaging =
     model.components.some((c) => c.api === "Messages" || c.api === "createPayPalMessages") ||
     model.domElements.some((d) => d.kind === "message-attr" || d.tag === "paypal-message");
-  if (messaging) parts.push("Pay Later messaging is present.");
+  if (messaging) facts.push({ id: "messaging", label: "Pay Later messaging", values: ["Present"] });
 
-  return parts.join(" ");
+  return { headline, facts, next };
+}
+
+/** The same description as one paragraph, for exports. */
+export function summarizePayPal(model: Model): string {
+  const { headline, facts, next } = describePayPal(model);
+  return [headline, ...facts.map((f) => `${f.label}: ${f.values.join(", ")}.`), ...next].join(" ");
 }

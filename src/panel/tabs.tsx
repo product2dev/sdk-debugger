@@ -68,11 +68,38 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
   for (const c of model.components) componentCounts.set(c.api, (componentCounts.get(c.api) ?? 0) + 1);
   const sdkComponents = Array.from(new Set(model.loads.flatMap((l) => l.parsed.components)));
   const funding = fundingSummary(model);
-  const wrapper = model.loads.find((l) => l.parsed.wrapper)?.parsed.wrapper;
+  const summary = detector?.describe(model);
+  /** A row of the table that the detector describes in words. */
+  const fact = (id: string) => {
+    const f = summary?.facts.find((x) => x.id === id);
+    if (!f) return null;
+    return (
+      <>
+        <dt>{f.label}</dt>
+        <dd data-testid={`fact-${f.id}`}>
+          {f.values.map((value, i) => (
+            <div class={f.code ? "mono" : undefined}>
+              {value}
+              {f.note && i === f.values.length - 1 && <span class="muted"> · {f.note}</span>}
+            </div>
+          ))}
+        </dd>
+      </>
+    );
+  };
 
   return (
     <div class="tab-body" data-testid="tab-summary">
-      <p class="lede" data-testid="summary-text">{detector?.summarize(model)}</p>
+      {summary && (
+        <div class="summary" data-testid="summary-text">
+          <p class="lede">{summary.headline}</p>
+          {summary.next.map((step) => (
+            <p class="next-step" data-testid="summary-next">
+              <strong>Next step</strong> {step}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div class="issue-strip">
         {(["error", "warning", "info"] as Severity[]).map((s) => (
@@ -88,8 +115,9 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
         <dd>
           {model.generations.length ? model.generations.map((g) => (g === "v5" ? "JS SDK v5" : "Web SDK v6")).join(" + ") : "—"}
           {versions.length > 0 && <span class="muted"> · {versions.join(", ")}</span>}
-          {wrapper && <span class="muted"> · via {wrapper}</span>}
         </dd>
+        {fact("framework")}
+        {fact("integration")}
         <dt>Loaded by</dt>
         <dd data-testid="loaded-by">
           {model.loads.length === 0 ? (
@@ -120,6 +148,8 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
             <span class="muted"> · global: {Array.from(new Set(model.loads.map((l) => globalRef(l.parsed.namespace)))).join(", ")}</span>
           )}
         </dd>
+        {fact("configuration")}
+        {fact("instance")}
         <dt>Components loaded</dt>
         <dd>{sdkComponents.length ? sdkComponents.join(", ") : model.generations.includes("v6") ? "chosen in createInstance()" : "—"}</dd>
         <dt>Components in use</dt>
@@ -133,6 +163,8 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
                 </a>
               ))}
         </dd>
+        {fact("presentation-mode")}
+        {fact("rendered-into")}
         <dt>Checkout attempts</dt>
         <dd data-testid="attempt-summary">
           {model.attempts.length === 0 ? (
@@ -156,6 +188,9 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
             <span class="muted">SDK defaults (nothing enabled or disabled explicitly)</span>
           )}
         </dd>
+        {fact("order-creation")}
+        {fact("after-approval")}
+        {fact("messaging")}
       </dl>
     </div>
   );

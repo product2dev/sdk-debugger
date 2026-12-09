@@ -1,4 +1,5 @@
 import type { Generation } from "../../shared/events";
+import { detectFrameworks } from "../../shared/frameworks";
 import type { DetectorHooks, HookContext, ObservedScript } from "../types";
 import { SDK_SCRIPT_PATTERNS, isV6ScriptUrl } from "./sdk-url";
 
@@ -615,6 +616,17 @@ export function createPayPalHooks(win: Window & typeof globalThis = window): Det
       reportedEvidence.add(key);
       ctx.emit({ type: "env-evidence", env, source });
     };
+    // What the page is built with. Frameworks mount late, so this is looked for on every scan.
+    try {
+      for (const framework of detectFrameworks(win)) {
+        const key = `framework|${framework.id}|${framework.version ?? ""}`;
+        if (reportedEvidence.has(key)) continue;
+        reportedEvidence.add(key);
+        ctx.emit({ type: "framework-evidence", framework });
+      }
+    } catch {
+      /* ignore */
+    }
     // Braintree's Web SDK can load the PayPal SDK itself (paypalCheckout.loadPayPalSDK()).
     try {
       let version: string | undefined;
