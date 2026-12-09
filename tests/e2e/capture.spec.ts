@@ -112,6 +112,8 @@ test("v5 Buttons with server-side create and capture", async () => {
   expect(rules(data, "warning")).toEqual([]);
 
   // Panel UI
+  await expect(panel.getByTestId("fact-framework")).toContainText("Vanilla JavaScript");
+  await expect(panel.getByTestId("fact-integration")).toContainText("Direct SDK calls");
   await expect(panel.getByTestId("fact-order-creation")).toContainText("On the merchant's server (POST /api/orders)");
   await expect(panel.getByTestId("fact-after-approval")).toContainText("POST /api/orders/{orderID}/capture");
   await panel.getByTestId("tabbtn-components").click();
@@ -304,7 +306,8 @@ test("react-paypal-js", async () => {
   expect(data.staticResult!.links[buttons.uid].original!.source).toContain("node_modules/@paypal/react-paypal-js");
 
   await expect(panel.getByTestId("summary-text")).toContainText("loaded through the react-paypal-js library");
-  await expect(panel.getByTestId("fact-integration")).toContainText("React, with PayPal's react-paypal-js library");
+  await expect(panel.getByTestId("fact-integration")).toContainText("PayPal's react-paypal-js library");
+  await expect(panel.getByTestId("fact-framework")).toContainText("React");
   await panel.getByTestId("tabbtn-components").click();
   await expect(panel.getByTestId("proxy-hint").first()).toContainText("forwarding function");
   await panel.getByTestId("proxy-source-link").first().click();

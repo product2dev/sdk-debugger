@@ -3,6 +3,8 @@
  * Everything here must be structured-clone / JSON safe.
  */
 
+import type { FrameworkInfo } from "./frameworks";
+
 /** JSON-safe representation of an arbitrary page value. Special values use a `$t` marker object. */
 export type Serialized =
   | null
@@ -231,6 +233,12 @@ export interface LoaderEvidenceEvent extends BaseEvent {
   source: string;
 }
 
+/** A front-end framework the page is built with (React, Next.js, Vue…). */
+export interface FrameworkEvidenceEvent extends BaseEvent {
+  type: "framework-evidence";
+  framework: FrameworkInfo;
+}
+
 /**
  * The SDK's checkout window (popup or in-page overlay). Seen from the merchant page as the overlay
  * element the SDK adds to the page while PayPal's window is open.
@@ -279,6 +287,7 @@ export type PpiEvent =
   | DomElementEvent
   | EnvEvidenceEvent
   | LoaderEvidenceEvent
+  | FrameworkEvidenceEvent
   | FrameEvidenceEvent
   | CheckoutWindowEvent
   | PayPalPageEvent

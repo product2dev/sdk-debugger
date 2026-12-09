@@ -215,7 +215,8 @@ describe("summary", () => {
     expect(text).toContain("PayPal JavaScript SDK v5");
     expect(text).toContain("sandbox environment");
     expect(text).toContain("currency USD");
-    expect(text).toContain("Integration: Vanilla JavaScript.");
+    expect(text).toContain("Framework: Vanilla JavaScript.");
+    expect(text).toContain("Integration: Direct SDK calls.");
     expect(text).toContain("Order creation: On the merchant's server (POST /api/orders).");
     expect(text).toContain("After approval: Calls the merchant's server (POST /api/orders/{orderID}/capture).");
     expect(text).toContain("Pay Later messaging: Present.");
@@ -228,7 +229,7 @@ describe("summary", () => {
     log.callback(c, "createOrder", { actions: [{ path: "order.create", args: [{}] }] });
     const text = summarizePayPal(log.model());
     expect(text).toContain("loaded through the react-paypal-js library");
-    expect(text).toContain("Integration: React, with PayPal's react-paypal-js library.");
+    expect(text).toContain("Integration: PayPal's react-paypal-js library.");
     expect(text).toContain("Order creation: In the browser, with actions.order.create().");
   });
 
@@ -253,7 +254,8 @@ describe("summary", () => {
     const summary = describePayPal(log.model());
     expect(summary.headline).toMatch(/^This page uses the PayPal JavaScript SDK v5.*\.$/);
     const fact = (id: string) => summary.facts.find((f) => f.id === id);
-    expect(fact("integration")?.values).toEqual(["Vanilla JavaScript"]);
+    expect(fact("framework")?.values).toEqual(["Vanilla JavaScript"]);
+    expect(fact("integration")?.values).toEqual(["Direct SDK calls"]);
     expect(fact("configuration")?.values).toEqual(["currency USD (default) · intent capture (default)"]);
     expect(fact("order-creation")).toMatchObject({ values: ["Not known yet"], note: "createOrder has not run" });
     // One prompt for what has not run yet, kept apart from the facts.
@@ -268,8 +270,17 @@ describe("summary", () => {
       log.script(`${SDK}?client-id=test`, attrs, { insertedBy: "dynamic" });
       return describePayPal(log.model()).facts.find((f) => f.id === "integration")?.values[0];
     };
-    expect(integration({})).toBe("Vanilla JavaScript");
-    expect(integration({ "data-react-paypal-script-id": "react-paypal-js-1" })).toBe("React, with PayPal's react-paypal-js library");
+    expect(integration({})).toBe("Direct SDK calls");
+    expect(integration({ "data-react-paypal-script-id": "react-paypal-js-1" })).toBe("PayPal's react-paypal-js library");
+  });
+
+  it("names the framework the page is built with", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=test`);
+    log.raw({ type: "framework-evidence", framework: { id: "next", name: "Next.js", base: "react", source: "window.__NEXT_DATA__" } } as any);
+    log.raw({ type: "framework-evidence", framework: { id: "react", name: "React", version: "18.3.1", source: "a React root in the page" } } as any);
+    const fact = describePayPal(log.model()).facts.find((f) => f.id === "framework");
+    expect(fact).toMatchObject({ values: ["Next.js (React 18.3.1)"], note: "found window.__NEXT_DATA__" });
   });
 
   it("says so when nothing is detected or nothing has run", () => {
@@ -277,7 +288,7 @@ describe("summary", () => {
     const log = new Log();
     log.script(`${SDK}?client-id=test`);
     const summary = describePayPal(log.model());
-    expect(summary.facts.map((f) => f.id)).toEqual(["integration", "configuration"]);
+    expect(summary.facts.map((f) => f.id)).toEqual(["integration", "framework", "configuration"]);
     expect(summary.next).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import type { ComponentModel, Model } from "../../analysis/model";
 import type { Summary, SummaryFact } from "../types";
 import { allNetwork, renders, sdkLoader } from "../../analysis/model";
+import { describeFrameworks } from "../../shared/frameworks";
 import { getPath } from "../../shared/serialize";
 
 function unique<T>(values: T[]): T[] {
@@ -72,13 +73,13 @@ function describeOrderFlow(buttons: ComponentModel[]): { facts: SummaryFact[]; n
   return { facts, next };
 }
 
-/** Whether the merchant drives the SDK directly or through one of PayPal's (or Braintree's) libraries. */
+/** Whether the merchant calls the SDK directly or through one of PayPal's (or Braintree's) libraries. */
 function integrationFact(model: Model): SummaryFact | undefined {
   if (model.loads.length === 0) return undefined;
   const loaders = model.loads.map((l) => sdkLoader(model, l));
   const by = (library: string) => loaders.find((l) => l.library === library);
-  // Why is on the "Loaded by" row; only the vanilla verdict needs its own reason.
-  if (by("react-paypal-js")) return { id: "integration", label: "Integration", values: ["React, with PayPal's react-paypal-js library"] };
+  // Why is on the "Loaded by" row; only the "direct" verdict needs its own reason.
+  if (by("react-paypal-js")) return { id: "integration", label: "Integration", values: ["PayPal's react-paypal-js library"] };
   const braintree = by("braintree-web");
   if (braintree) {
     return {
@@ -88,13 +89,29 @@ function integrationFact(model: Model): SummaryFact | undefined {
       note: braintree.confidence === "likely" ? "Braintree's PayPal Checkout component is on the page" : "the script is tagged by Braintree's loader",
     };
   }
-  if (by("paypal-js")) return { id: "integration", label: "Integration", values: ["JavaScript, with PayPal's paypal-js loader"] };
+  if (by("paypal-js")) return { id: "integration", label: "Integration", values: ["PayPal's paypal-js loader"] };
   return {
     id: "integration",
     label: "Integration",
-    values: ["Vanilla JavaScript"],
+    values: ["Direct SDK calls"],
     note: "the SDK script carries no react-paypal-js or paypal-js attributes",
   };
+}
+
+/** What the merchant's page is built with: a framework, or none that shows. */
+function frameworkFact(model: Model): SummaryFact {
+  if (model.frameworks.length === 0) {
+    return {
+      id: "framework",
+      label: "Framework",
+      values: ["Vanilla JavaScript"],
+      note: "no React, Next.js, Vue, Angular, Svelte or similar framework found on the page",
+    };
+  }
+  // The most specific framework explains the verdict: Next.js rather than the React under it.
+  const bases = new Set(model.frameworks.map((f) => f.base).filter(Boolean));
+  const lead = model.frameworks.find((f) => !bases.has(f.id)) ?? model.frameworks[0];
+  return { id: "framework", label: "Framework", values: [describeFrameworks(model.frameworks)], note: `found ${lead.source}` };
 }
 
 /**
@@ -126,6 +143,7 @@ export function describePayPal(model: Model): Summary {
 
   const integration = integrationFact(model);
   if (integration) facts.push(integration);
+  facts.push(frameworkFact(model));
 
   if (v5.length) {
     const p = v5[0].parsed.params;

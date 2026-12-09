@@ -116,6 +116,7 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
           {model.generations.length ? model.generations.map((g) => (g === "v5" ? "JS SDK v5" : "Web SDK v6")).join(" + ") : "—"}
           {versions.length > 0 && <span class="muted"> · {versions.join(", ")}</span>}
         </dd>
+        {fact("framework")}
         {fact("integration")}
         <dt>Loaded by</dt>
         <dd data-testid="loaded-by">
