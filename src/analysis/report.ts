@@ -90,7 +90,7 @@ export function buildMarkdownReport(input: ReportInput): string {
   if (detector) {
     const summary = detector.describe(model);
     add(summary.headline, "");
-    if (summary.points.length) add(...summary.points.map((point) => `- ${point}`), "");
+    if (summary.facts.length) add(...summary.facts.map((f) => `- **${f.label}:** ${f.values.join(", ")}${f.note ? ` (${f.note})` : ""}`), "");
     if (summary.next.length) add(...summary.next.map((step) => `**Next step:** ${step}`), "");
   }
 
