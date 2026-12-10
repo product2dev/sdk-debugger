@@ -8,6 +8,7 @@
     "build": "node scripts/build.mjs",
     "build:e2e": "node scripts/build.mjs --e2e",
     "fixtures": "node scripts/build-fixtures.mjs",
+    "icons": "node scripts/build-icons.mjs",
     "serve:fixtures": "npm run fixtures && node test-fixtures/server.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
