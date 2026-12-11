@@ -111,6 +111,20 @@ h5 { font-size: 11px; margin: 10px 0 4px; color: var(--muted); text-transform: u
 .issue-count.warning .n { color: var(--warning); }
 .issue-count.info .n { color: var(--info); }
 
+.ttb { margin: 0 0 16px; max-width: 78ch; }
+.ttb-head { margin-bottom: 6px; }
+.ttb-head [data-testid="ttb-total"] { font-weight: 600; font-variant-numeric: tabular-nums; }
+.ttb-bar { display: flex; gap: 2px; height: 10px; border-radius: 3px; overflow: hidden; background: var(--bg-sunken); }
+.ttb-seg { display: block; min-width: 2px; }
+.ttb-key { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+.ttb-before-request { background: var(--warning); }
+.ttb-sdk-load { background: var(--accent); }
+.ttb-page-setup { background: var(--muted); }
+.ttb-render { background: var(--ok); }
+.ttb-phases { width: 100%; border-collapse: collapse; margin-top: 6px; }
+.ttb-phases td { padding: 2px 0; vertical-align: baseline; }
+.ttb-phases .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-left: 14px; width: 1%; }
+
 .facts { display: grid; grid-template-columns: 150px 1fr; gap: 6px 14px; margin: 0; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }

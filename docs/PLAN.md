@@ -55,6 +55,10 @@ captured before it opened are not lost. The buffer resets on each top-frame navi
   just before `session.start()` are adopted as the order promise. Method, URL, status, timing
   only; bodies only when the option is on.
 - v6 instances: every method starting with `create` is treated as a session factory.
+- Performance: the page's load milestones come from Navigation Timing and paint observers, stamped
+  with the time they happened and held back until an SDK is seen (a page without one sends
+  nothing). The stack of whoever added an SDK script is taken in a wrapped `HTMLScriptElement`
+  `src` setter, which only looks at addresses that belong to a detector.
 
 ## Analysis
 

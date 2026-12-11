@@ -2,6 +2,7 @@ import type {
   ErrorInfo,
   Frame,
   Generation,
+  PageMilestone,
   PpiEvent,
   Serialized,
   StoredEvent,
@@ -37,7 +38,39 @@ export interface SdkLoad {
   /** Epoch ms, from Resource Timing: download start and end. */
   fetchStartT?: number;
   responseEndT?: number;
+  /** The page code that set the script's address, innermost frame first (script-inserted loads only). */
+  stack?: Frame[];
+  /** The page had changed route without reloading before the script was added. */
+  softNavigation?: boolean;
+  /** The visitor had clicked, tapped or typed before the script was added. */
+  afterInteraction?: boolean;
   parsed: ParsedSdkUrl;
+}
+
+/** Moments of the top-level page's own load (epoch ms), where the browser reported them. */
+export interface PageTimings {
+  responseStartT?: number;
+  firstContentfulPaintT?: number;
+  domContentLoadedT?: number;
+  largestContentfulPaintT?: number;
+  loadT?: number;
+}
+
+export interface ButtonPhase {
+  id: "before-request" | "sdk-load" | "page-setup" | "render";
+  label: string;
+  ms: number;
+  note?: string;
+}
+
+/** How long the first PayPal button took to appear on this page load, as consecutive phases. */
+export interface TimeToButton {
+  componentUid: string;
+  componentLabel: string;
+  loadId: string;
+  /** The phases add up to this. */
+  totalMs: number;
+  phases: ButtonPhase[];
 }
 
 export interface CallbackDef {
@@ -220,6 +253,9 @@ export interface Model {
   startT: number;
   /** True when `startT` is the start of the page's navigation rather than the first captured event. */
   pageStartKnown: boolean;
+  page: PageTimings;
+  /** Present once a Buttons render has finished and the page's start and the SDK's load were both seen. */
+  timeToButton?: TimeToButton;
   loads: SdkLoad[];
   globals: { namespace: string; generation: Generation; version?: string; keys: string[]; t: number; frameId: number }[];
   components: ComponentModel[];
@@ -311,6 +347,7 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     detected: false,
     startT: pageStartKnown ? navStart! : sorted.length ? sorted[0].t : 0,
     pageStartKnown,
+    page: {},
     loads: [],
     globals: [],
     components: [],
@@ -393,6 +430,9 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
           defer: e.defer,
           inHead: e.inHead,
           t: e.t,
+          stack: e.stack?.length ? e.stack : undefined,
+          softNavigation: e.softNavigation,
+          afterInteraction: e.afterInteraction,
           parsed: parseSdkUrl(e.src, e.attrs),
         };
         loads.set(load.id, load);
@@ -690,6 +730,11 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
         else model.frameworks.push({ ...e.framework });
         break;
       }
+      case "page-timing": {
+        // Sorted by time, so a revised largest paint replaces the earlier one.
+        if (e.isTop) model.page[MILESTONES[e.milestone].key] = e.t;
+        break;
+      }
       case "note": {
         model.notes.push({ level: e.level, message: e.message });
         push(e, { kind: "note", title: e.message, level: e.level === "warning" ? "warning" : undefined });
@@ -749,6 +794,14 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
 
   model.attempts = buildAttempts(model);
 
+  if (pageStartKnown) {
+    for (const { key, title } of Object.values(MILESTONES)) {
+      const t = model.page[key];
+      if (t !== undefined) pushAt(t, 0, { kind: "page", title });
+    }
+    model.timeToButton = buildTimeToButton(model);
+  }
+
   // Download times come from the browser's records and predate the event that reported them.
   model.timeline.sort((a, b) => a.t - b.t);
   return model;
@@ -757,6 +810,62 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
 // -------------------------------------------------------------------------------------------
 // Helpers shared by rules, summary and UI
 // -------------------------------------------------------------------------------------------
+
+const MILESTONES: Record<PageMilestone, { key: keyof PageTimings; title: string }> = {
+  "response-start": { key: "responseStartT", title: "First byte of the page received" },
+  "first-contentful-paint": { key: "firstContentfulPaintT", title: "First contentful paint" },
+  "dom-content-loaded": { key: "domContentLoadedT", title: "DOMContentLoaded" },
+  "largest-contentful-paint": { key: "largestContentfulPaintT", title: "Largest contentful paint" },
+  load: { key: "loadT", title: "Page load event" },
+};
+
+/**
+ * Splits the wait for the first rendered button into what the page did and what the SDK did:
+ * page start → SDK requested → SDK ready → render() called → render() resolved.
+ */
+function buildTimeToButton(model: Model): TimeToButton | undefined {
+  let first: { component: ComponentModel; call: MethodCall; endT: number } | undefined;
+  for (const component of model.components) {
+    if (component.api !== "Buttons") continue;
+    for (const call of renders(component)) {
+      if (call.outcome !== "resolved" || call.durationMs === undefined) continue;
+      const endT = call.t + call.durationMs;
+      if (!first || endT < first.endT) first = { component, call, endT };
+    }
+  }
+  if (!first) return undefined;
+  const { component, call } = first;
+  // The load whose SDK the button came from: the last one in its frame that was ready by then.
+  const load = model.loads
+    .filter((l) => l.frameId === component.frameId && l.parsed.generation === component.generation && l.loadedT !== undefined && l.loadedT <= call.t)
+    .pop();
+  // A script that was there before the inspector started has no known request time; a route change
+  // without a reload has no page start to measure from.
+  if (!load || load.insertedBy === "existing" || load.softNavigation) return undefined;
+  // A script in the HTML can be fetched by the browser's preloader before the parser reaches it.
+  const requestedT = Math.min(load.t, load.fetchStartT ?? load.t);
+  const span = (from: number, to: number) => Math.max(0, Math.round(to - from));
+  const download =
+    load.fetchStartT !== undefined && load.responseEndT !== undefined ? `${span(load.fetchStartT, load.responseEndT)} ms of it downloading` : undefined;
+  const phases: ButtonPhase[] = [
+    {
+      id: "before-request",
+      label: "Before the SDK was requested",
+      ms: span(model.startT, requestedT),
+      note: load.insertedBy === "dynamic" ? "the page's own code, up to the point it adds the script" : "the HTML, up to the script tag",
+    },
+    { id: "sdk-load", label: "SDK download and start-up", ms: span(requestedT, load.loadedT!), note: download },
+    { id: "page-setup", label: "SDK ready → render() called", ms: span(load.loadedT!, call.t), note: "the page's own code" },
+    { id: "render", label: "render() → button ready", ms: Math.round(call.durationMs!), note: "PayPal's button frame loading" },
+  ];
+  return {
+    componentUid: component.uid,
+    componentLabel: component.label,
+    loadId: load.id,
+    totalMs: phases.reduce((sum, p) => sum + p.ms, 0),
+    phases,
+  };
+}
 
 const ATTEMPT_START = /^(onClick|createOrder|createSubscription|createBillingAgreement|createVaultSetupToken)$/;
 const ATTEMPT_END = /^(onApprove|onCancel|onError)$/;

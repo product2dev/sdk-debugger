@@ -50,6 +50,11 @@
     "sourceMap": "none",
     "description": "The checkout is an iframe served from a different hostname."
   },
+  "late-sdk": {
+    "entry": "app.js",
+    "sourceMap": "none",
+    "description": "SDK added by script seconds after the page has painted"
+  },
   "payment-switch": {
     "entry": "app.js",
     "sourceMap": "none",

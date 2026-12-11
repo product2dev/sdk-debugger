@@ -13,6 +13,7 @@ minifies them with terser into `dist/` (git-ignored) so they look like real bund
 | `v6-onetime` | v6 `createInstance` + one-time payment session | none |
 | `duplicate-sdk` | SDK loaded twice with conflicting parameters | none |
 | `spa-rerender` | SPA that re-renders buttons; hidden and missing containers | external |
+| `late-sdk` | SDK added by script seconds after the page has painted | none |
 | `payment-switch` | payment method list: card fields first, then the SDK loaded again for a PayPal button | none |
 | `iframe-host` | the `v5-server` checkout inside a same-site iframe | — |
 

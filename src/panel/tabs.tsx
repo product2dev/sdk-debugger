@@ -4,7 +4,7 @@ import type { Issue, Severity } from "../detectors/types";
 import { describeSdkLoad, V5_DEFAULTS } from "../detectors/paypal/sdk-url";
 import { getDetector } from "../detectors/registry";
 import { countIssues } from "../analysis/lint";
-import { renders, sdkLoader, type AttemptOutcome, type CheckoutAttempt, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem } from "../analysis/model";
+import { renders, sdkLoader, type AttemptOutcome, type CheckoutAttempt, type ComponentModel, type Invocation, type Model, type NetworkCall, type TimelineItem, type TimeToButton } from "../analysis/model";
 import type { StaticFinding } from "../analysis/static";
 import { annotateCode, knownCallsFor } from "../analysis/annotate";
 import { requestKey, traceInvocation, type CallbackTrace } from "../analysis/callback-trace";
@@ -58,6 +58,34 @@ function fundingSummary(model: Model): { enabled: string[]; disabled: string[]; 
   };
 }
 
+/** The wait for the first button as one bar, split into what the page did and what the SDK did. */
+function TimeToButtonView({ timing }: { timing: TimeToButton }) {
+  const share = (n: number) => (timing.totalMs ? (n / timing.totalMs) * 100 : 0);
+  return (
+    <div class="ttb" data-testid="time-to-button">
+      <div class="ttb-head">
+        <strong>Time to first button</strong> <span data-testid="ttb-total">{ms(timing.totalMs)}</span>
+        <span class="muted"> · on this page load, until {timing.componentLabel} finished rendering</span>
+      </div>
+      <div class="ttb-bar" role="img" aria-label={timing.phases.map((p) => `${p.label}: ${p.ms} ms`).join(", ")}>
+        {timing.phases.map((p) => (p.ms > 0 ? <span class={`ttb-seg ttb-${p.id}`} style={{ width: `${share(p.ms)}%` }} title={`${p.label}: ${ms(p.ms)}`} /> : null))}
+      </div>
+      <table class="ttb-phases">
+        {timing.phases.map((p) => (
+          <tr data-testid={`ttb-${p.id}`}>
+            <td>
+              <span class={`ttb-key ttb-${p.id}`} /> {p.label}
+              {p.note && <span class="muted"> · {p.note}</span>}
+            </td>
+            <td class="num">{ms(p.ms)}</td>
+            <td class="num muted">{Math.round(share(p.ms))}%</td>
+          </tr>
+        ))}
+      </table>
+    </div>
+  );
+}
+
 export function SummaryTab({ model, issues, raw, go }: ViewProps) {
   const counts = countIssues(issues);
   const detector = getDetector("paypal");
@@ -109,6 +137,8 @@ export function SummaryTab({ model, issues, raw, go }: ViewProps) {
           </button>
         ))}
       </div>
+
+      {model.timeToButton && <TimeToButtonView timing={model.timeToButton} />}
 
       <dl class="facts">
         <dt>SDK</dt>
@@ -244,6 +274,19 @@ export function SdkLoadTab({ model, raw }: ViewProps) {
                 {load.defer ? ", defer" : ""}
                 {load.loadMs !== undefined && ` · loaded in ${ms(load.loadMs)}`}
               </span>
+              {load.stack?.length ? (
+                <>
+                  <span class="muted">Added by</span>
+                  <span class="mono wrap" data-testid="added-by">
+                    {load.stack.slice(0, 3).map((frame, n) => (
+                      <div>
+                        {n > 0 && <span class="muted">← </span>}
+                        {formatFrame(frame)}
+                      </div>
+                    ))}
+                  </span>
+                </>
+              ) : null}
               <span class="muted">Global</span>
               <span class="mono">{globalRef(load.parsed.namespace)}</span>
               {!load.isTop && (

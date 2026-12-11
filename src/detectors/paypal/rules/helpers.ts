@@ -13,7 +13,13 @@ export const DOCS = {
   cardFields: "https://developer.paypal.com/sdk/js/v5/reference/#link-cardfields",
   hostedFields: "https://developer.paypal.com/sdk/js/v1/reference",
   standalone: "https://developer.paypal.com/sdk/js/v5/reference/#link-standalonebuttons",
+  performance: "https://developer.paypal.com/sdk/js/performance/",
 };
+
+/** A length of time for a sentence: `850 ms`, `4.6 s`. */
+export function duration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`;
+}
 
 export function v5LoadsOf(model: Model): SdkLoad[] {
   return model.loads.filter((l) => l.parsed.generation === "v5");

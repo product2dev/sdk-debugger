@@ -13,6 +13,7 @@ import { standaloneEligibility } from "./standalone-eligibility";
 import { renderTarget } from "./render-target";
 import { commitMismatch } from "./commit-mismatch";
 import { callbackErrors } from "./callback-errors";
+import { lateSdkLoad } from "./late-sdk-load";
 
 export const paypalRules: Rule[] = [
   duplicateSdkLoad,
@@ -30,4 +31,5 @@ export const paypalRules: Rule[] = [
   renderTarget,
   commitMismatch,
   callbackErrors,
+  lateSdkLoad,
 ];

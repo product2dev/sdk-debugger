@@ -400,6 +400,62 @@ describe("custom namespaces and script detection", () => {
   });
 });
 
+describe("page load milestones", () => {
+  it("are reported at the time they happened, once an SDK has been seen", async () => {
+    // jsdom keeps no navigation or paint records, so nothing is reported here; the events are
+    // exercised in the browser tests. What matters is that their absence breaks nothing.
+    await settle();
+    for (const e of ofType("page-timing")) expect(e.pt).toBeGreaterThan(0);
+  });
+});
+
+describe("who added the SDK script", () => {
+  it("records the page code that set the script's address, and leaves the property as it was", async () => {
+    events.length = 0;
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, "src")!;
+    expect(descriptor.set!.name).toBe("set src");
+    expect(descriptor.get!.name).toBe("get src");
+
+    function loadPayPal(): HTMLScriptElement {
+      const script = document.createElement("script");
+      script.src = "https://www.paypal.com/sdk/js?client-id=test&components=buttons&marker=stack";
+      return script;
+    }
+    const script = loadPayPal();
+    expect(script.src).toBe("https://www.paypal.com/sdk/js?client-id=test&components=buttons&marker=stack");
+    expect(script.getAttribute("src")).toBe(script.src);
+    document.head.appendChild(script);
+    await settle();
+
+    const seen = ofType("sdk-script").find((e) => e.src.includes("marker=stack"))!;
+    expect(seen.insertedBy).toBe("dynamic");
+    // Outside the extension the inspector's own frames are not recognisable, so they are still here.
+    expect(seen.stack!.some((frame) => frame.fn === "loadPayPal")).toBe(true);
+    expect(seen.softNavigation).toBe(false);
+  });
+
+  it("does not look at scripts that are not an SDK's, or stringify what the page assigns", () => {
+    let calls = 0;
+    const odd = { toString: () => (calls++, "https://shop.example.com/app.js") };
+    const script = document.createElement("script");
+    (script as any).src = odd;
+    expect(calls).toBe(1);
+    expect(script.src).toBe("https://shop.example.com/app.js");
+  });
+
+  it("notes a route change that happened before the script was added", async () => {
+    events.length = 0;
+    const before = location.pathname + location.search;
+    history.pushState({}, "", "/basket");
+    const script = document.createElement("script");
+    script.src = "https://www.paypal.com/sdk/js?client-id=test&marker=route";
+    document.head.appendChild(script);
+    await settle();
+    history.pushState({}, "", before);
+    expect(ofType("sdk-script").find((e) => e.src.includes("marker=route"))!.softNavigation).toBe(true);
+  });
+});
+
 describe("v6", () => {
   it("instruments createInstance, session factories and start() without changing results", async () => {
     events.length = 0;

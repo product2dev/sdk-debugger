@@ -75,7 +75,24 @@ export interface SdkScriptEvent extends BaseEvent {
   async: boolean;
   defer: boolean;
   inHead: boolean;
+  /** The page code that gave the script its address (`script.src = …`), when that was seen. */
+  stack?: Frame[];
+  /** The page had changed its address without reloading (a single-page-app route change) before the script was added. */
+  softNavigation?: boolean;
+  /** The visitor had clicked, tapped or typed on the page before the script was added. */
+  afterInteraction?: boolean;
 }
+
+/**
+ * A moment in the top-level page's own load, from the browser's performance records. The event's
+ * time (`t` / `pt`) is when the milestone happened, not when it was reported.
+ */
+export interface PageTimingEvent extends BaseEvent {
+  type: "page-timing";
+  milestone: PageMilestone;
+}
+
+export type PageMilestone = "response-start" | "first-contentful-paint" | "dom-content-loaded" | "largest-contentful-paint" | "load";
 
 export interface SdkScriptLoadedEvent extends BaseEvent {
   type: "sdk-script-loaded";
@@ -291,6 +308,7 @@ export type PpiEvent =
   | FrameEvidenceEvent
   | CheckoutWindowEvent
   | PayPalPageEvent
+  | PageTimingEvent
   | NoteEvent;
 
 export type PpiEventType = PpiEvent["type"];

@@ -105,10 +105,10 @@ only (.har)** saves the HAR from that same recording.
 
 | Tab | Contents |
 |---|---|
-| **Summary** | SDK generation and version, what loaded the SDK (the page's HTML, its own script, react-paypal-js / paypal-js, or the Braintree Web SDK — see below), environment (sandbox / production, with the reason), client ID, components loaded and in use, funding sources enabled or disabled, issue counts, and a plain-English paragraph describing the integration. |
-| **SDK Load** | One section per SDK script: every query parameter and `data-*` attribute with its value and what it means, defaults that apply because a parameter is absent, how the script was inserted, and which global it uses. |
+| **Summary** | SDK generation and version, what loaded the SDK (the page's HTML, its own script, react-paypal-js / paypal-js, or the Braintree Web SDK — see below), environment (sandbox / production, with the reason), client ID, components loaded and in use, funding sources enabled or disabled, issue counts, and a plain-English paragraph describing the integration. Once a button has rendered, **Time to first button** splits the wait into four consecutive phases: before the SDK was requested, the SDK's download and start-up, the page's own code between the SDK being ready and `render()`, and the render itself. |
+| **SDK Load** | One section per SDK script: every query parameter and `data-*` attribute with its value and what it means, defaults that apply because a parameter is absent, how the script was inserted, which page code added it (for a script inserted by code: the call stack where its `src` was set), and which global it uses. |
 | **Components** | One card per `Buttons` / `CardFields` / `Messages` / `Marks` / `HostedFields` call and per v6 instance or session: the config and style, each callback's source (pretty-printed and highlighted), the call site in the bundle (and in the original source when a source map is available), the render target and whether it existed and was visible, every time a callback ran with its arguments, result, duration, any `actions.order.*` calls, and the network requests it made. |
-| **Timeline** | Everything in order, timed from the moment the page started loading: SDK load, component creation, render, callbacks, requests, errors. **Checkout attempts** lists each click on a PayPal button from click to outcome (see below). A table at the top shows, for each SDK script, how long after page load its tag was reached, its download started and ended, and it finished running. Filter by type. |
+| **Timeline** | Everything in order, timed from the moment the page started loading: the page's own milestones (first byte, first contentful paint, DOMContentLoaded, largest contentful paint, load), SDK load, component creation, render, callbacks, requests, errors. **Checkout attempts** lists each click on a PayPal button from click to outcome (see below). A table at the top shows, for each SDK script, how long after page load its tag was reached, its download started and ended, and it finished running. Filter by type. |
 | **Code** | The merchant's own code that uses the SDK, pretty-printed, with the original source when a source map is reachable. It leads with **Where this page calls the SDK**: the functions seen creating components at runtime (located from the call stack, so aliased or renamed calls are found too), each with the issues that apply to it and the callbacks it passed. Below that is other PayPal code found by parsing the scripts but not seen running. PayPal's own scripts are never shown. Matches on generic names only (`clientId`, `.loadScript()`…) with no mention of PayPal nearby are hidden behind a "low-confidence matches" toggle. |
 | **Issues** | Integration checks, each with severity, confidence, the evidence that triggered it, and a link to the relevant PayPal docs. |
 
@@ -162,6 +162,7 @@ Once a buyer clicks a PayPal button, the Timeline tab groups what follows into a
 | `render-target` | Container missing or hidden; same container rendered into repeatedly |
 | `commit-mismatch` | `commit` disagrees with the order's `user_action`, or `onApprove` does not capture under `commit=true` |
 | `callback-errors` | A callback threw, a promise rejected or never settled, a request from a callback failed, the SDK failed to load |
+| `late-sdk-load` | The SDK script is added by code a second or more after the page's first contentful paint (warning from two seconds); names the code that added it and how much of the time to first button went by first. Not raised after a route change without a reload; a low-confidence note if the visitor had already clicked or typed |
 
 Wording follows what PayPal's docs actually say — see "What could not be confirmed" in
 [`docs/sdk-surface.md`](docs/sdk-surface.md). In particular, client-side order creation is reported
@@ -258,8 +259,14 @@ The merchant's checkout must behave identically, so:
   script. Findings are heuristic (name-based), so generic names such as `clientId` can match
   unrelated code. Scripts over 12 MB are skipped. Source maps are used only if the script references
   one and it can be fetched.
+- **Timings are one page load, measured with the inspector running.** The time to first button
+  and `late-sdk-load` describe the load that was captured: cache state, network and device all
+  move them, and they are not field data. The code that added the SDK script is only known when
+  it set `script.src` (not `setAttribute("src", …)`), and the stack is the synchronous one, so it
+  names the loader function rather than whatever the page was waiting for before calling it.
 - **The inspector is detectable by a page that looks for it**: `'paypal' in window` is true before
-  the SDK loads (the value is still `undefined`), and wrapped functions print as native code.
+  the SDK loads (the value is still `undefined`), wrapped functions print as native code, and the
+  `src` setter of script elements is wrapped.
   Behaviour is unchanged.
 - **A page could feed the panel fake events**, since they travel over `window.postMessage`. They are
   only ever displayed as text.
