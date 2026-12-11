@@ -94,6 +94,18 @@ export function buildMarkdownReport(input: ReportInput): string {
     if (summary.next.length) add(...summary.next.map((step) => `**Next step:** ${step}`), "");
   }
 
+  if (model.timeToButton) {
+    const timing = model.timeToButton;
+    add(`### Time to first button: ${timing.totalMs} ms`, "");
+    add(`Measured on this page load, to ${timing.componentLabel}'s render() resolving.`, "");
+    add("| Phase | Time | Share |", "|---|---|---|");
+    for (const phase of timing.phases) {
+      const share = timing.totalMs ? Math.round((phase.ms / timing.totalMs) * 100) : 0;
+      add(`| ${cell(phase.label)}${phase.note ? ` _(${cell(phase.note)})_` : ""} | ${phase.ms} ms | ${share}% |`);
+    }
+    add("");
+  }
+
   add(`## Issues`, "");
   if (issues.length === 0) add("No issues found.", "");
   for (const issue of issues) {
@@ -119,6 +131,7 @@ export function buildMarkdownReport(input: ReportInput): string {
     }
     add(`- **Global:** ${globalRef(load.parsed.namespace)}`);
     if (load.loaded !== undefined) add(`- **Loaded:** ${load.loaded ? `yes, in ${load.loadMs} ms` : "FAILED"}`);
+    if (load.stack?.length) add(`- **Added by:** \`${formatFrame(load.stack[0])}\``);
     const rows = describeSdkLoad(load.src, load.attrs);
     if (rows.length) {
       add("", "| Parameter | Value | Meaning |", "|---|---|---|");
@@ -236,6 +249,9 @@ export function buildJsonReport(input: ReportInput): unknown {
       wrapper: l.parsed.wrapper,
       loadedBy: sdkLoader(model, l),
       insertedBy: l.insertedBy,
+      insertedByStack: l.stack,
+      afterRouteChange: l.softNavigation,
+      afterInteraction: l.afterInteraction,
       loaded: l.loaded,
       loadMs: l.loadMs,
       params: describeSdkLoad(l.src, l.attrs),
@@ -270,6 +286,8 @@ export function buildJsonReport(input: ReportInput): unknown {
     })),
     apiCalls: model.apiCalls.map((a) => ({ ...a, args: a.args.map((x) => toPlain(x)), result: toPlain(a.result) })),
     domElements: model.domElements,
+    pageTimings: model.page,
+    timeToButton: model.timeToButton,
     checkoutAttempts: model.attempts,
     timeline: model.timeline,
     staticFindings: findings.map((f) => ({ ...f, code: f.code.length > 20000 ? f.code.slice(0, 20000) : f.code })),

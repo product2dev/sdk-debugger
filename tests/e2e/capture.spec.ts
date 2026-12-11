@@ -393,6 +393,43 @@ test("duplicate SDK loads are flagged", async () => {
   await expect(panel.getByTestId("issue-pill")).toBeVisible();
 });
 
+test("an SDK requested long after the page painted is flagged, with who added it and where the time went", async () => {
+  const { page, panel, data } = await inspect("late-sdk", (d) => d.model.timeToButton !== undefined);
+
+  // The page's own milestones are on record, in order, before the SDK was asked for.
+  const { page: timings, startT, loads, timeToButton } = data.model;
+  expect(timings.responseStartT! - startT).toBeGreaterThan(0);
+  expect(timings.domContentLoadedT!).toBeGreaterThanOrEqual(timings.responseStartT!);
+  expect(timings.firstContentfulPaintT! - startT).toBeLessThan(2000);
+  const [load] = loads;
+  expect(load.insertedBy).toBe("dynamic");
+  expect(load.t - startT).toBeGreaterThanOrEqual(2600);
+  expect(load.softNavigation).toBe(false);
+
+  // Who added the script: the page's loader function, found from the call stack.
+  expect(load.stack![0].url).toMatch(/late-sdk\/app\.min\.js$/);
+  // The frame points at the assignment in `script.src="https://…"`.
+  expect(await bundleAt(page, load.stack![0].url, load.stack![0].col - 4, 5)).toBe('.src=');
+
+  // Where the time went: nearly all of it before the SDK was requested.
+  const phases = Object.fromEntries(timeToButton!.phases.map((p) => [p.id, p.ms]));
+  expect(phases["before-request"]).toBeGreaterThanOrEqual(2600);
+  expect(phases["before-request"] / timeToButton!.totalMs).toBeGreaterThan(0.8);
+  expect(timeToButton!.phases.reduce((sum, p) => sum + p.ms, 0)).toBe(timeToButton!.totalMs);
+
+  const issue = data.issues.find((i) => i.ruleId === "late-sdk-load")!;
+  expect(issue.title).toMatch(/^PayPal SDK is requested 2\.\d s into the page load$/);
+  expect(issue.evidence.map((e) => e.label)).toEqual(["SDK script added", "Added by", "Time to first button"]);
+  expect(issue.evidence[0].detail).toContain("after its first contentful paint");
+
+  await expect(panel.getByTestId("time-to-button")).toBeVisible();
+  await expect(panel.getByTestId("ttb-before-request")).toContainText("Before the SDK was requested");
+  await panel.getByTestId("tabbtn-timeline").click();
+  await expect(panel.locator('table.timeline tr[data-kind="page"]', { hasText: "First contentful paint" })).toHaveCount(1);
+  await panel.getByTestId("tabbtn-sdk").click();
+  await expect(panel.getByTestId("added-by")).toContainText("late-sdk/app.min.js");
+});
+
 test("a button rendered after switching payment method is captured, and not reported as missed", async () => {
   const { page, tabId } = await openInspected(h, "payment-switch");
   await scenarios["payment-switch"](page);

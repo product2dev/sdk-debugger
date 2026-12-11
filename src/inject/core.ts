@@ -2,6 +2,7 @@ import type {
   EventPayload,
   Frame,
   MainMessage,
+  PageMilestone,
   PpiEvent,
   RelayMessage,
   Settings,
@@ -86,8 +87,25 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
 
   const nextId = () => ++idCounter;
 
+  /**
+   * The page's own load milestones say nothing without an SDK to measure against, so they are held
+   * back until a detector reports something: a page with no SDK on it sends no events at all.
+   */
+  let sdkSeen = false;
+  let heldTimings: { detector: string; payload: EventPayload; at?: { t: number; pt: number } }[] = [];
+
   function emitFor(detector: string, payload: EventPayload, at?: { t: number; pt: number }): void {
     try {
+      if (!sdkSeen) {
+        if (payload.type === "page-timing") {
+          if (heldTimings.length < 20) heldTimings.push({ detector, payload, at });
+          return;
+        }
+        sdkSeen = true;
+        const held = heldTimings;
+        heldTimings = [];
+        for (const h of held) emitFor(h.detector, h.payload, h.at);
+      }
       const event = {
         ...payload,
         seq: ++seq,
@@ -1004,6 +1022,76 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
   let scriptCounter = 0;
   let parsing = doc.readyState === "loading";
 
+  /**
+   * Who gave an SDK script its address. `script.src = …` is where a loader names the file it wants,
+   * and unlike the insertion itself (seen later, by a MutationObserver) it can be observed as it
+   * happens, with the page's call stack. Only addresses that belong to a detector are looked at.
+   */
+  const srcSetStacks = new WeakMap<object, Frame[]>();
+
+  function watchScriptSrc(): void {
+    try {
+      const proto = (win as any).HTMLScriptElement?.prototype;
+      const own = proto && Object.getOwnPropertyDescriptor(proto, "src");
+      if (!own || typeof own.set !== "function" || !own.configurable) return;
+      const TrustedUrl = (win as any).TrustedScriptURL;
+      const set = makeProxy(own.set, (call, thisArg, args) => {
+        try {
+          const value = args[0];
+          // Never stringify an arbitrary object: its toString() would be the page's code.
+          const url = typeof value === "string" ? value : TrustedUrl && value instanceof TrustedUrl ? String(value) : "";
+          if (url && thisArg && typeof thisArg === "object" && detectors.some((d) => d.hooks.scriptUrlPatterns.some((re) => re.test(url)))) {
+            srcSetStacks.set(thisArg, captureStack());
+          }
+        } catch {
+          /* ignore */
+        }
+        return call(thisArg, args);
+      });
+      Object.defineProperty(proto, "src", { ...own, set });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** The address the document was loaded from: a later difference means a route change without a reload. */
+  const initialPath = (() => {
+    try {
+      return win.location.pathname + win.location.search;
+    } catch {
+      return "";
+    }
+  })();
+
+  /**
+   * Whether the visitor has clicked, tapped or typed in this document. Chrome's own record
+   * (navigator.userActivation) can carry over from the previous page of the same site, so it would
+   * read true on arrival; listening here cannot.
+   */
+  let interacted = false;
+  try {
+    const onInteraction = (e: Event): void => {
+      if (e.isTrusted) interacted = true;
+    };
+    for (const type of ["pointerdown", "keydown"]) win.addEventListener(type, onInteraction, { capture: true, passive: true });
+  } catch {
+    /* ignore */
+  }
+
+  /** What was true of the page at the moment a script was added by code. */
+  function insertionContext(el: Element): { stack?: Frame[]; softNavigation?: boolean; afterInteraction?: boolean } {
+    const out: { stack?: Frame[]; softNavigation?: boolean; afterInteraction?: boolean } = {};
+    try {
+      const stack = srcSetStacks.get(el);
+      if (stack?.length) out.stack = stack;
+      out.softNavigation = win.location.pathname + win.location.search !== initialPath;
+      out.afterInteraction = interacted;
+    } catch {
+      /* ignore */
+    }
+    return out;
+  }
+
   function attrsOf(el: Element): Record<string, string> {
     const out: Record<string, string> = {};
     for (const attr of Array.from(el.attributes)) {
@@ -1042,6 +1130,7 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
           async: script.async,
           defer: script.defer,
           inHead: !!script.closest?.("head"),
+          ...(how === "dynamic" ? insertionContext(el) : {}),
         });
         try {
           hooks.onScript?.(ctx, observed);
@@ -1104,6 +1193,62 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
     }
   }
 
+  // ------------------------------------------------------------------------------------------
+  // Page load milestones
+  // ------------------------------------------------------------------------------------------
+
+  /**
+   * Reports when the top-level page reached each point of its own load, read from the browser's
+   * performance records. They are what "the SDK was requested late" is measured against.
+   */
+  function watchPageTiming(): () => void {
+    const detector = hooksList[0]?.id;
+    if (!isTop || !detector) return () => {};
+    const reported = new Set<PageMilestone>();
+    let repeats = 0;
+    const report = (milestone: PageMilestone, pt: number): void => {
+      try {
+        if (!(pt > 0)) return;
+        if (reported.has(milestone)) {
+          // The largest paint is revised as bigger elements appear; the rest happen once.
+          if (milestone !== "largest-contentful-paint" || ++repeats > 10) return;
+        }
+        reported.add(milestone);
+        emitFor(detector, { type: "page-timing", milestone }, { t: Date.now() - (perf.now() - pt), pt });
+      } catch {
+        /* ignore */
+      }
+    };
+    const readNavigation = (): void => {
+      try {
+        const nav = perf.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+        if (!nav) return;
+        report("response-start", nav.responseStart);
+        report("dom-content-loaded", nav.domContentLoadedEventStart);
+        report("load", nav.loadEventStart);
+      } catch {
+        /* ignore */
+      }
+    };
+    const observe = (type: string, onEntry: (entry: PerformanceEntry) => void): void => {
+      try {
+        const Observer = (win as any).PerformanceObserver;
+        if (typeof Observer !== "function") return;
+        new Observer((list: PerformanceObserverEntryList) => {
+          for (const entry of list.getEntries()) onEntry(entry);
+        }).observe({ type, buffered: true });
+      } catch {
+        /* this browser does not record the type */
+      }
+    };
+    observe("paint", (entry) => {
+      if (entry.name === "first-contentful-paint") report("first-contentful-paint", entry.startTime);
+    });
+    observe("largest-contentful-paint", (entry) => report("largest-contentful-paint", entry.startTime));
+    readNavigation();
+    return readNavigation;
+  }
+
   function scanExisting(how: "parser" | "existing"): void {
     try {
       for (const el of Array.from(doc.scripts)) considerScript(el, how);
@@ -1141,6 +1286,9 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
     }
   }
 
+  watchScriptSrc();
+  const readPageTiming = watchPageTiming();
+
   scanExisting(parsing ? "parser" : "existing");
 
   try {
@@ -1170,10 +1318,14 @@ export function startInstrumentation(hooksList: DetectorHooks[], win: Window & t
   doc.addEventListener("DOMContentLoaded", () => {
     parsing = false;
     rescanAll();
+    readPageTiming();
   });
   win.addEventListener("load", () => {
     parsing = false;
     rescanAll();
+    readPageTiming();
+    // The load event's own start time is only on record once its handlers have run.
+    nativeSetTimeout(readPageTiming, 0);
     nativeSetTimeout(rescanAll, 1500);
     nativeSetTimeout(rescanAll, 5000);
   });

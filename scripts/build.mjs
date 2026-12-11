@@ -1,7 +1,6 @@
 // Builds the extension into dist/ (or dist-e2e/ with --e2e).
 import { build } from "esbuild";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { deflateSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -69,68 +68,9 @@ if (e2e) {
 }
 await writeFile(path.join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2));
 
-// Icons: generated here so the repo carries no binary assets.
-function crc32(buf) {
-  let c;
-  let crc = 0xffffffff;
-  for (let n = 0; n < buf.length; n++) {
-    c = (crc ^ buf[n]) & 0xff;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    crc = (crc >>> 8) ^ c;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-function chunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length);
-  const body = Buffer.concat([Buffer.from(type), data]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(body));
-  return Buffer.concat([len, body, crc]);
-}
-function icon(size) {
-  // Rounded dark-blue square with a lighter magnifier ring: "inspect".
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  const r = size * 0.22;
-  const cx = size * 0.45;
-  const cy = size * 0.45;
-  const ringOuter = size * 0.27;
-  const ringInner = size * 0.17;
-  for (let y = 0; y < size; y++) {
-    raw[y * (size * 4 + 1)] = 0;
-    for (let x = 0; x < size; x++) {
-      const i = y * (size * 4 + 1) + 1 + x * 4;
-      const dx = Math.max(r - x - 0.5, 0, x + 0.5 - (size - r));
-      const dy = Math.max(r - y - 0.5, 0, y + 0.5 - (size - r));
-      const inside = dx * dx + dy * dy <= r * r;
-      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
-      const onRing = d <= ringOuter && d >= ringInner;
-      const hx = x + 0.5 - cx;
-      const hy = y + 0.5 - cy;
-      const along = (hx + hy) / Math.SQRT2;
-      const across = Math.abs(hx - hy) / Math.SQRT2;
-      const onHandle = along > ringOuter * 0.9 && along < size * 0.52 && across < size * 0.06;
-      const [R, G, B] = onRing || onHandle ? [255, 196, 57] : [0, 48, 135];
-      raw[i] = R;
-      raw[i + 1] = G;
-      raw[i + 2] = B;
-      raw[i + 3] = inside ? 255 : 0;
-    }
-  }
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
+// Icons: the PayPal mark, rendered from public/icons/paypal-mark.svg by `npm run icons`.
 for (const size of [16, 32, 48, 128]) {
-  await writeFile(path.join(outdir, "icons", `icon${size}.png`), icon(size));
+  await cp(path.join(root, "public/icons", `icon${size}.png`), path.join(outdir, "icons", `icon${size}.png`));
 }
 
 console.log(`Built ${path.relative(root, outdir)}/${watch ? " (watch is not supported; re-run to rebuild)" : ""}`);
