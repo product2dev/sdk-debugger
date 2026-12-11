@@ -353,7 +353,7 @@ function App() {
       {!raw || !model.detected ? null : <div class="banner">Raw values are shown. Exports made now are not redacted.</div>}
 
       <main class="content">
-        {!model.detected && events.length === 0 ? (
+        {!model.detected && events.every((e) => e.type === "window-opened") ? (
           <div class="empty-state" data-testid="empty-state">
             <h2>Nothing captured for this tab yet</h2>
             <p>

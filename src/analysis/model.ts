@@ -205,7 +205,10 @@ export interface TimelineItem {
 export interface CheckoutWindow {
   id: string;
   frameId: number;
+  /** When the window opened: the popup's creation when Chrome reported it, otherwise `overlayT`. */
   openT: number;
+  /** When the SDK's overlay appeared on the merchant page, which can be seconds after the popup opened. */
+  overlayT: number;
   closeT?: number;
   /** `popup` or `iframe` (the SDK's in-page fallback when popups are blocked). */
   context?: string;
@@ -274,6 +277,8 @@ export interface Model {
   envReason: string;
   generations: Generation[];
   checkoutWindows: CheckoutWindow[];
+  /** Windows the page opened, by creation time (no URL). Used to time the checkout popup. */
+  openedWindows: { tabId: number; t: number }[];
   paypalPages: PayPalPage[];
   attempts: CheckoutAttempt[];
   timeline: TimelineItem[];
@@ -359,6 +364,7 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
     embeddedFrames: [],
     uncapturedButtons: 0,
     checkoutWindows: [],
+    openedWindows: [],
     paypalPages: [],
     attempts: [],
     env: "unknown",
@@ -687,17 +693,18 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
       case "checkout-window": {
         const id = key(e.windowId);
         let w = model.checkoutWindows.find((x) => x.id === id);
+        // The timeline items are added after the attempts are built, once the opening time is settled.
         if (e.phase === "open" && !w) {
-          w = { id, frameId: e.frameId, openT: e.t, context: e.context };
+          w = { id, frameId: e.frameId, openT: e.t, overlayT: e.t, context: e.context };
           model.checkoutWindows.push(w);
-          push(e, { kind: "checkout", title: "PayPal checkout window opened", detail: e.context ? `shown as ${e.context === "iframe" ? "an in-page overlay (iframe)" : `a ${e.context}`}` : undefined });
         } else if (w) {
           w.context ??= e.context;
-          if (e.phase === "close") {
-            w.closeT = e.t;
-            push(e, { kind: "checkout", title: "PayPal checkout window closed", durationMs: Math.round(e.t - w.openT) });
-          }
+          if (e.phase === "close") w.closeT = e.t;
         }
+        break;
+      }
+      case "window-opened": {
+        model.openedWindows.push({ tabId: e.windowTabId, t: e.t });
         break;
       }
       case "paypal-page": {
@@ -794,6 +801,14 @@ export function buildModel(events: StoredEvent[] | PpiEvent[], pageUrl: string):
 
   model.attempts = buildAttempts(model);
 
+  for (const w of model.checkoutWindows) {
+    const shown = w.context ? `shown as ${w.context === "iframe" ? "an in-page overlay (iframe)" : `a ${w.context}`}` : undefined;
+    const lag = Math.round(w.overlayT - w.openT);
+    const overlay = lag >= OVERLAY_LAG_WORTH_SAYING_MS ? `PayPal's overlay appeared on the page ${lag} ms later` : undefined;
+    pushAt(w.openT, w.frameId, { kind: "checkout", title: "PayPal checkout window opened", detail: [shown, overlay].filter(Boolean).join(" — ") || undefined });
+    if (w.closeT !== undefined) pushAt(w.closeT, w.frameId, { kind: "checkout", title: "PayPal checkout window closed", durationMs: Math.round(w.closeT - w.openT) });
+  }
+
   if (pageStartKnown) {
     for (const { key, title } of Object.values(MILESTONES)) {
       const t = model.page[key];
@@ -872,6 +887,13 @@ const ATTEMPT_END = /^(onApprove|onCancel|onError)$/;
 const failed = (inv: Invocation | undefined) => inv?.outcome === "threw" || inv?.outcome === "rejected";
 
 /** Groups callbacks, the checkout window and PayPal's pages into checkout attempts. */
+/** The popup opens at the click, which can be a moment before the first callback of the attempt. */
+const POPUP_BEFORE_ATTEMPT_MS = 2_000;
+/** The service worker and the page stamp their events separately. */
+const CLOCK_SLACK_MS = 250;
+/** Below this the overlay and the popup are, to a reader, the same moment. */
+const OVERLAY_LAG_WORTH_SAYING_MS = 250;
+
 function buildAttempts(model: Model): CheckoutAttempt[] {
   const attempts: CheckoutAttempt[] = [];
   for (const component of model.components) {
@@ -941,6 +963,20 @@ function buildAttempts(model: Model): CheckoutAttempt[] {
   for (const pages of groups.values()) {
     const a = owner(pages[0].t, (x) => x.pages.length > 0);
     if (a) a.pages.push(...pages);
+  }
+
+  // The overlay the page shows can trail the popup by seconds (it has been seen to wait for
+  // createOrder), so a popup's opening time is the moment Chrome created its window: the one whose
+  // PayPal pages were followed, otherwise the first the page opened between the click and the overlay.
+  const claimed = new Set<number>();
+  for (const a of attempts) {
+    const w = a.window;
+    if (!w || w.context === "iframe") continue;
+    const inRange = model.openedWindows.filter((o) => !claimed.has(o.tabId) && o.t >= a.startT - POPUP_BEFORE_ATTEMPT_MS && o.t <= w.overlayT + CLOCK_SLACK_MS);
+    const opened = inRange.find((o) => o.tabId === a.pages[0]?.windowTabId) ?? inRange[0];
+    if (!opened) continue;
+    claimed.add(opened.tabId);
+    w.openT = Math.min(opened.t, w.overlayT);
   }
 
   for (const a of attempts) {

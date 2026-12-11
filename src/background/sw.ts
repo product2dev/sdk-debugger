@@ -411,8 +411,8 @@ chrome.runtime.onConnect.addListener((port) => {
 //
 // With the optional paypal.com permission, Chrome reports the URL of PayPal's checkout window as
 // the buyer moves through it. Only the host and path are kept. Without the permission Chrome does
-// not give this worker the URL at all, so nothing is recorded. Nothing is injected into PayPal's
-// pages.
+// not give this worker the URL at all, so only the time a window was opened is recorded. Nothing
+// is injected into PayPal's pages.
 
 interface PayPalWindow {
   owner: number;
@@ -455,11 +455,15 @@ chrome.tabs.onCreated.addListener((tab) => {
   const opener = tab.openerTabId;
   if (tab.id === undefined || opener === undefined) return;
   const id = tab.id;
+  const t = Date.now();
   void Promise.all([restored, windowsRestored]).then(() => {
     // Only windows opened from a tab that is being inspected.
     if (!tabs.has(opener)) return;
     paypalWindows.set(id, { owner: opener, seen: false });
     persistWindows();
+    // The time the window was created is the checkout popup's real opening time. No URL is read.
+    const event = { type: "window-opened", seq: ++syntheticSeq, t, pt: -1, detector: "paypal", frameUrl: "", isTop: false, windowTabId: id } as PpiEvent;
+    handleEvents(opener, -1, undefined, [event]);
   });
 });
 

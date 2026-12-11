@@ -283,6 +283,16 @@ export interface PayPalPageEvent extends BaseEvent {
   title?: string;
 }
 
+/**
+ * A window or tab the inspected page opened, recorded by the service worker the moment Chrome
+ * creates it. Only the tab's id and the time: no URL, so no permission is involved. It gives the
+ * checkout popup its real opening time; the SDK's overlay can appear on the page seconds later.
+ */
+export interface WindowOpenedEvent extends BaseEvent {
+  type: "window-opened";
+  windowTabId: number;
+}
+
 export interface NoteEvent extends BaseEvent {
   type: "note";
   level: "info" | "warning";
@@ -308,6 +318,7 @@ export type PpiEvent =
   | FrameEvidenceEvent
   | CheckoutWindowEvent
   | PayPalPageEvent
+  | WindowOpenedEvent
   | PageTimingEvent
   | NoteEvent;
 

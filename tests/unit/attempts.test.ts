@@ -105,6 +105,79 @@ describe("checkout attempts", () => {
   });
 });
 
+describe("when the checkout window opened", () => {
+  const opened = (log: Log, windowTabId: number) => log.raw({ type: "window-opened", windowTabId, isTop: false, pt: -1, frameId: -1 } as any);
+  const openItem = (log: Log) => log.model().timeline.find((t) => t.title === "PayPal checkout window opened")!;
+
+  it("uses the moment the popup was created, not the later overlay", () => {
+    const { log, id } = setup();
+    opened(log, 77);
+    const createdT = log.now;
+    log.callback(id, "createOrder", { outcome: "resolved", value: "O1" });
+    log.advance(4_000);
+    win(log, 900, "open", "popup");
+    const overlayT = log.now;
+    log.advance(3_000);
+    win(log, 900, "close");
+    const model = log.model();
+    const w = model.attempts[0].window!;
+    expect(w).toMatchObject({ openT: createdT, overlayT });
+    const item = openItem(log);
+    expect(item.t).toBe(createdT);
+    expect(item.detail).toBe(`shown as a popup — PayPal's overlay appeared on the page ${overlayT - createdT} ms later`);
+    expect(model.timeline.find((t) => t.title === "PayPal checkout window closed")!.durationMs).toBe(w.closeT! - createdT);
+    expect(model.pageStartKnown).toBe(true);
+  });
+
+  it("prefers the window whose PayPal pages were followed", () => {
+    const { log, id } = setup();
+    log.callback(id, "createOrder", { outcome: "resolved", value: "O1" });
+    opened(log, 50); // some other window the page opened
+    opened(log, 77);
+    const createdT = log.now;
+    page(log, "navigated", "/checkoutnow");
+    win(log, 900, "open", "popup");
+    expect(log.model().attempts[0].window!.openT).toBe(createdT);
+  });
+
+  it("keeps the overlay's time when no window was reported, for an in-page overlay, or for a window opened long before", () => {
+    const none = setup();
+    none.log.callback(none.id, "createOrder", { outcome: "resolved", value: "O1" });
+    win(none.log, 900, "open", "popup");
+    expect(openItem(none.log)).toMatchObject({ t: none.log.now, detail: "shown as a popup" });
+
+    const inPage = setup();
+    opened(inPage.log, 77);
+    inPage.log.callback(inPage.id, "createOrder", { outcome: "resolved", value: "O1" });
+    inPage.log.advance(1_000);
+    win(inPage.log, 900, "open", "iframe");
+    expect(openItem(inPage.log).t).toBe(inPage.log.now);
+
+    const stale = setup();
+    opened(stale.log, 77);
+    stale.log.advance(30_000);
+    stale.log.callback(stale.id, "createOrder", { outcome: "resolved", value: "O1" });
+    win(stale.log, 900, "open", "popup");
+    expect(openItem(stale.log).t).toBe(stale.log.now);
+  });
+
+  it("gives each attempt its own window", () => {
+    const { log, id } = setup();
+    const times: number[] = [];
+    for (const [tab, overlay] of [[77, 900], [78, 901]] as const) {
+      opened(log, tab);
+      times.push(log.now);
+      log.callback(id, "createOrder", { outcome: "resolved", value: `O${tab}` });
+      log.advance(1_000);
+      win(log, overlay, "open", "popup");
+      win(log, overlay, "close");
+      log.callback(id, "onCancel", { outcome: "returned" });
+      log.advance(5_000);
+    }
+    expect(log.model().attempts.map((a) => a.window!.openT)).toEqual(times);
+  });
+});
+
 describe("describePayPalUrl", () => {
   it("keeps the host and path and drops everything else", () => {
     expect(describePayPalUrl("https://www.paypal.com/checkoutnow?token=EC-123ABC&atomic-event-state=eyJkb21haW4i#frag")).toEqual({ host: "www.paypal.com", path: "/checkoutnow" });
