@@ -86,6 +86,11 @@ test("real v5 SDK: Buttons are captured and still render", async () => {
   const attempt = closed.model.attempts[0];
   console.log("real v5 attempt:", attempt.outcome, "| window:", closed.model.checkoutWindows[0].context, "| pages:", attempt.pages.map((p) => `${p.phase}:${p.path ?? ""}${p.errorCode ? `(${p.errorCode})` : ""}`).join(" "), "| terminals:", attempt.terminals.map((t) => t.name).join(","), "|", attempt.furthest);
   expect(closed.model.checkoutWindows[0].context).toBe("popup");
+  // The popup's opening time is the moment Chrome created its window, not the later overlay.
+  const w = closed.model.checkoutWindows[0];
+  console.log("real v5 window: opened", Math.round(w.openT - attempt.startT), "ms after the attempt started; overlay", Math.round(w.overlayT - w.openT), "ms after the popup");
+  expect(closed.model.openedWindows.map((o) => o.t)).toContain(w.openT);
+  expect(w.openT).toBeLessThanOrEqual(w.overlayT);
   expect(attempt.orderId).toMatch(/^FIXTURE-ORDER-\d+$/);
   expect(attempt.pages.length).toBeGreaterThan(0);
   expect(JSON.stringify(attempt.pages)).not.toMatch(/atomic-event-state|token=/);
