@@ -11,6 +11,7 @@ import { fundingDisabled } from "./funding-disabled";
 import { payLaterMessaging } from "./paylater-messaging";
 import { standaloneEligibility } from "./standalone-eligibility";
 import { renderTarget } from "./render-target";
+import { hiddenRender } from "./hidden-render";
 import { commitMismatch } from "./commit-mismatch";
 import { callbackErrors } from "./callback-errors";
 import { lateSdkLoad } from "./late-sdk-load";
@@ -29,6 +30,7 @@ export const paypalRules: Rule[] = [
   payLaterMessaging,
   standaloneEligibility,
   renderTarget,
+  hiddenRender,
   commitMismatch,
   callbackErrors,
   lateSdkLoad,

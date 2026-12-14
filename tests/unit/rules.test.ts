@@ -406,15 +406,6 @@ describe("render-target", () => {
     expect(issue.evidence.some((e) => e.label === "render() rejected")).toBe(true);
   });
 
-  it("warns about a hidden container", () => {
-    const { log } = healthyLog();
-    const c = log.component("Buttons", { onError: fn("()=>{}"), onCancel: fn("()=>{}") });
-    log.render(c, { ...visibleTarget("#drawer", 7), visible: false, hiddenReason: "ancestor div#drawer has display: none" });
-    const [issue] = log.issues("render-target");
-    expect(issue.severity).toBe("warning");
-    expect(issue.evidence[0].detail).toContain("display: none");
-  });
-
   it("warns when the same container is rendered into repeatedly without close()", () => {
     const { log } = healthyLog();
     for (let i = 0; i < 2; i++) {
@@ -439,6 +430,64 @@ describe("render-target", () => {
 
   it("does not confuse different components or containers", () => {
     expect(healthyLog().log.issues("render-target")).toEqual([]);
+  });
+});
+
+describe("hidden-render", () => {
+  const hiddenTarget = (selector: string, elementId: number, hiddenReason: string) => ({ ...visibleTarget(selector, elementId), visible: false, hiddenReason });
+  const handlers = { onError: fn("()=>{}"), onCancel: fn("()=>{}") };
+
+  it("warns about a hidden container, and no longer reports it as a container problem", () => {
+    const { log } = healthyLog();
+    log.advance(5000);
+    const c = log.component("Buttons", handlers);
+    log.render(c, hiddenTarget("#drawer", 7, "ancestor div#drawer has display: none"));
+    const [issue] = log.issues("hidden-render");
+    expect(issue.severity).toBe("warning");
+    expect(issue.title).toBe("render() container #drawer was hidden (Buttons #2)");
+    expect(issue.evidence[0].detail).toContain("display: none");
+    expect(issue.evidence.map((e) => e.label)).toEqual(['Buttons #2.render("#drawer")', "Rendered anyway"]);
+    expect(log.issues("render-target")).toEqual([]);
+  });
+
+  it("points to the visible copy of a button mounted once per breakpoint", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=${REAL_ID}`);
+    log.global();
+    const phone = log.component("Buttons", handlers);
+    log.render(phone, hiddenTarget("#pay-r0", 1, "ancestor div.fresnel-container.fresnel-lessThan-md has display: none"));
+    const desktop = log.component("Buttons", handlers);
+    log.render(desktop, visibleTarget("#pay-r1", 2));
+    const issues = log.issues("hidden-render");
+    expect(issues).toHaveLength(1);
+    expect(issues[0].title).toBe("Buttons #1 is rendered into a hidden container while Buttons #2 shows the same button");
+    const copy = issues[0].evidence.find((e) => e.label === "Visible copy")!;
+    expect(copy.detail).toContain('Buttons #2.render("#pay-r1")');
+    expect(copy.detail).toContain("later, created by the same line of code");
+    expect(issues[0].evidence.some((e) => e.label === "Looks responsive")).toBe(true);
+  });
+
+  it("does not take a different button, or a much later one, for the copy", () => {
+    const log = new Log();
+    log.script(`${SDK}?client-id=${REAL_ID}`);
+    log.global();
+    const paylater = log.component("Buttons", { ...handlers, fundingSource: "paylater" });
+    log.render(paylater, hiddenTarget("#later", 1, "display: none"));
+    const paypal = log.component("Buttons", { ...handlers, fundingSource: "paypal" });
+    log.render(paypal, visibleTarget("#now", 2));
+    log.advance(3000);
+    const late = log.component("Buttons", { ...handlers, fundingSource: "paylater" });
+    log.render(late, visibleTarget("#later-2", 3));
+    const [issue] = log.issues("hidden-render");
+    expect(issue.title).toBe("render() container #later was hidden (Buttons #1)");
+    expect(issue.evidence.some((e) => e.label === "Visible copy" || e.label === "Looks responsive")).toBe(false);
+  });
+
+  it("says nothing about visible or missing containers", () => {
+    const { log } = healthyLog();
+    const c = log.component("Buttons", handlers);
+    log.render(c, { kind: "selector", selector: "#nope", exists: false, matchCount: 0 }, { outcome: "rejected", error: { name: "Error", message: "nope" } });
+    expect(log.issues("hidden-render")).toEqual([]);
   });
 });
 
