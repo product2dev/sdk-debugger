@@ -468,10 +468,14 @@ test("SPA re-renders, hidden and missing containers", async () => {
   expect(renderIssues.map((i) => [i.severity, i.title])).toEqual(
     expect.arrayContaining([
       ["error", "render() container #does-not-exist was not found (Buttons #3)"],
-      ["warning", "render() container #drawer-buttons was hidden (Buttons #2)"],
       ["warning", "Buttons rendered 3 times into #paypal-button-container without closing the previous instance"],
     ]),
   );
+  // The drawer's buttons are mounted right after the cart's visible ones, so those are named as the copy on show.
+  const [hiddenIssue, ...others] = data.issues.filter((i) => i.ruleId === "hidden-render");
+  expect(others).toEqual([]);
+  expect([hiddenIssue.severity, hiddenIssue.title]).toEqual(["warning", "Buttons #2 is rendered into a hidden container while Buttons #1 shows the same button"]);
+  expect(hiddenIssue.evidence.map((e) => e.label)).toEqual(['Buttons #2.render("#drawer-buttons")', "Rendered anyway", "Visible copy"]);
   const hidden = buttons[1].methods[0].target!;
   expect(hidden.visible).toBe(false);
   expect(hidden.hiddenReason).toBe("ancestor div#drawer has display: none");

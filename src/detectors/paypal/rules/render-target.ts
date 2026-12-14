@@ -8,7 +8,7 @@ export const renderTarget: Rule = {
   confidence: "high",
   title: "Problem with the render() container",
   description:
-    "render() needs a container that exists and is visible at the moment it is called. A missing container makes render() reject; a hidden one can produce buttons with zero size. Rendering into the same container again without closing the previous instance stacks duplicate buttons — a common bug in single-page apps that re-run their setup code on every route or state change.",
+    "render() needs a container that exists at the moment it is called: a missing container makes render() reject. Rendering into the same container again without closing the previous instance stacks duplicate buttons — a common bug in single-page apps that re-run their setup code on every route or state change.",
   docs: DOCS.reference,
   check({ model }) {
     const matches: RuleMatch[] = [];
@@ -27,15 +27,6 @@ export const renderTarget: Rule = {
             ],
           });
           continue;
-        }
-        if (target.visible === false) {
-          matches.push({
-            message: `render() container ${target.selector} was hidden (${component.label})`,
-            severity: "warning",
-            evidence: [
-              { label: `${component.label}.${call.method}("${target.selector}")`, detail: `${target.hiddenReason} — ${where(component)}`, componentUid: component.uid },
-            ],
-          });
         }
         if (target.elementId !== undefined) {
           const key = `${component.frameId}|${component.api}|${call.method}|${target.elementId}`;

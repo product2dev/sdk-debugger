@@ -159,7 +159,8 @@ Once a buyer clicks a PayPal button, the Timeline tab groups what follows into a
 | `funding-disabled` | `disable-funding` hides Pay Later, Venmo, Credit or cards (a question for the merchant, not a bug) |
 | `paylater-messaging` | No Pay Later messaging on the page, or a message without amount or page type |
 | `standalone-eligibility` | Standalone funding-source button rendered without `isEligible()` |
-| `render-target` | Container missing or hidden; same container rendered into repeatedly |
+| `render-target` | Container missing; same container rendered into repeatedly |
+| `hidden-render` | A component is rendered into a container that is hidden when `render()` is called. Names what hides it and how long the render still took, and points to the visible copy when the same component was rendered into a visible container within two seconds (typically a responsive layout that mounts the phone and desktop checkout together) |
 | `commit-mismatch` | `commit` disagrees with the order's `user_action`, or `onApprove` does not capture under `commit=true` |
 | `callback-errors` | A callback threw, a promise rejected or never settled, a request from a callback failed, the SDK failed to load |
 | `late-sdk-load` | The SDK script is added by code a second or more after the page's first contentful paint (warning from two seconds); names the code that added it and how much of the time to first button went by first. Not raised after a route change without a reload; a low-confidence note if the visitor had already clicked or typed |
